@@ -1,0 +1,4 @@
+// Goal: Define the canonical DMP v1 control-plane wire schema.
+// Required definitions: NodeRole, MemoryCategory, WifiGeneration, MemoryTier,
+// NetworkTelemetry, DeviceTelemetry, WorkerHandshake, LayerAssignment,
+// and LayerLocationTable.

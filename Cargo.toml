@@ -1,0 +1,4 @@
+# Goal: Define the DMP Rust workspace and shared package settings.
+# Required members: dmp-core, dmp-probe, dmp-discovery, dmp-transport,
+# dmp-adapter, dmp-host, and dmp-worker.
+# Required configuration: workspace dependency versions and shared rust/lint profiles.

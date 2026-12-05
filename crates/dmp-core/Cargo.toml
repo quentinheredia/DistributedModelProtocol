@@ -1,0 +1,2 @@
+# Goal: Package the shared DMP types, errors, memory classification, and LLT solver.
+# Required dependencies: prost, thiserror, serde, and workspace-shared protobuf support.

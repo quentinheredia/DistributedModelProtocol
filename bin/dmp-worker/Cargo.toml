@@ -1,0 +1,3 @@
+# Goal: Package the lightweight Worker agent entry point.
+# Required dependencies: dmp-core, dmp-probe, dmp-discovery, dmp-transport,
+# dmp-adapter, tokio, and anyhow.

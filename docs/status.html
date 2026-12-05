@@ -1,0 +1,400 @@
+html
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DMP — Project Status & Architecture Dashboard</title>
+  <style>
+    :root {
+      --bg: #0b0d12;
+      --surface: #131722;
+      --surface-hover: #1a2030;
+      --border: #232a3b;
+      --text: #e6eaf2;
+      --muted: #8b95a8;
+      --accent: #3b82f6;
+      --green: #10b981;
+      --amber: #f59e0b;
+      --purple: #8b5cf6;
+      --red: #ef4444;
+      --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      --font-mono: 'JetBrains Mono', 'Fira Code', monospace;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      background-color: var(--bg);
+      color: var(--text);
+      font-family: var(--font-sans);
+      line-height: 1.6;
+      padding: 2rem;
+      max-width: 1280px;
+      margin: 0 auto;
+    }
+
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-end;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 1.5rem;
+      margin-bottom: 2rem;
+      flex-wrap: wrap;
+      gap: 1rem;
+    }
+
+    h1 {
+      font-size: 1.75rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+
+    .subtitle {
+      color: var(--muted);
+      font-size: 0.95rem;
+      margin-top: 0.25rem;
+    }
+
+    .overall-badge {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      padding: 0.75rem 1.25rem;
+      border-radius: 10px;
+      text-align: right;
+    }
+
+    .overall-pct {
+      font-family: var(--font-mono);
+      font-size: 1.5rem;
+      font-weight: 700;
+      color: var(--green);
+    }
+
+    .overall-label {
+      font-size: 0.75rem;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--muted);
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: 1.2fr 0.8fr;
+      gap: 1.5rem;
+      margin-bottom: 2rem;
+    }
+
+    @media (max-width: 960px) {
+      .grid { grid-template-columns: 1fr; }
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 1.5rem;
+    }
+
+    .card-title {
+      font-size: 0.85rem;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--muted);
+      margin-bottom: 1rem;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    /* SVG Diagram Styling */
+    svg {
+      width: 100%;
+      height: auto;
+      display: block;
+      background: #090b10;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+    }
+
+    .legend {
+      display: flex;
+      gap: 1rem;
+      font-size: 0.8rem;
+      color: var(--muted);
+      margin-top: 0.75rem;
+      flex-wrap: wrap;
+    }
+
+    .legend span {
+      display: flex;
+      align-items: center;
+      gap: 0.4rem;
+    }
+
+    .dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      display: inline-block;
+    }
+
+    /* Phase Progress Bars */
+    .phase-item {
+      margin-bottom: 1.25rem;
+    }
+
+    .phase-header {
+      display: flex;
+      justify-content: space-between;
+      font-size: 0.9rem;
+      font-weight: 600;
+      margin-bottom: 0.4rem;
+    }
+
+    .phase-pct {
+      font-family: var(--font-mono);
+      color: var(--muted);
+    }
+
+    .bar-bg {
+      width: 100%;
+      height: 8px;
+      background: #090b10;
+      border-radius: 99px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+    }
+
+    .bar-fill {
+      height: 100%;
+      border-radius: 99px;
+      transition: width 0.4s ease;
+    }
+
+    /* Task Checklist */
+    .phases-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 1.25rem;
+    }
+
+    .task-list {
+      list-style: none;
+      margin-top: 0.75rem;
+    }
+
+    .task-list li {
+      font-size: 0.88rem;
+      padding: 0.45rem 0;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+      display: flex;
+      align-items: flex-start;
+      gap: 0.6rem;
+      color: var(--text);
+    }
+
+    .task-list li:last-child { border-bottom: none; }
+
+    .task-list li.done { color: var(--muted); text-decoration: line-through; }
+
+    .status-pill {
+      font-family: var(--font-mono);
+      font-size: 0.7rem;
+      padding: 0.15rem 0.45rem;
+      border-radius: 4px;
+      flex-shrink: 0;
+      margin-top: 2px;
+    }
+
+    .pill-done { background: rgba(16, 185, 129, 0.15); color: var(--green); }
+    .pill-wip { background: rgba(245, 158, 11, 0.15); color: var(--amber); }
+    .pill-todo { background: rgba(139, 149, 168, 0.15); color: var(--muted); }
+  </style>
+</head>
+<body>
+
+  <header>
+    <div>
+      <h1>Distributed Model Protocol (DMP)</h1>
+      <div class="subtitle">Hardware- & Network-Aware LLM Inference Orchestration — Build Status</div>
+    </div>
+    <div class="overall-badge">
+      <div class="overall-pct" id="overall-pct">0%</div>
+      <div class="overall-label">Total Implementation</div>
+    </div>
+  </header>
+
+  <div class="grid">
+    <!-- Architecture & Module Status Diagram -->
+    <div class="card">
+      <div class="card-title">
+        <span>System Architecture & Crate Readiness</span>
+        <span style="font-family: var(--font-mono); font-size: 0.75rem;">dmp.v1</span>
+      </div>
+      <svg viewBox="0 0 720 340" xmlns="http://www.w3.org/2000/svg">
+        <!-- Connection Lines -->
+        <line x1="180" y1="75" x2="270" y2="75" stroke="#3b82f6" stroke-width="2" stroke-dasharray="4 4"/>
+        <line x1="450" y1="75" x2="530" y2="75" stroke="#f59e0b" stroke-width="2"/>
+        <line x1="360" y1="115" x2="360" y2="175" stroke="#8b95a8" stroke-width="2" stroke-dasharray="4 4"/>
+        <line x1="270" y1="220" x2="190" y2="265" stroke="#8b95a8" stroke-width="2"/>
+        <line x1="450" y1="220" x2="530" y2="265" stroke="#8b95a8" stroke-width="2"/>
+        <line x1="230" y1="295" x2="490" y2="295" stroke="#8b5cf6" stroke-width="2" stroke-dasharray="6 3"/>
+
+        <!-- Wire Schema (DONE) -->
+        <rect x="20" y="35" width="160" height="80" rx="8" fill="#131722" stroke="#10b981" stroke-width="2"/>
+        <text x="100" y="62" fill="#e6eaf2" font-family="monospace" font-size="13" font-weight="bold" text-anchor="middle">proto/dmp.v1</text>
+        <text x="100" y="82" fill="#10b981" font-family="sans-serif" font-size="11" text-anchor="middle">COMPLETE (100%)</text>
+        <text x="100" y="100" fill="#8b95a8" font-family="sans-serif" font-size="10" text-anchor="middle">Handshake &amp; LLT Schema</text>
+
+        <!-- dmp-core & dmp-probe (IN PROGRESS) -->
+        <rect x="270" y="35" width="180" height="80" rx="8" fill="#131722" stroke="#f59e0b" stroke-width="2"/>
+        <text x="360" y="62" fill="#e6eaf2" font-family="monospace" font-size="13" font-weight="bold" text-anchor="middle">dmp-core / probe</text>
+        <text x="360" y="82" fill="#f59e0b" font-family="sans-serif" font-size="11" text-anchor="middle">IN PROGRESS (25%)</text>
+        <text x="360" y="100" fill="#8b95a8" font-family="sans-serif" font-size="10" text-anchor="middle">Cat 1-4 &amp; LLT Solver</text>
+
+        <!-- dmp-discovery (PLANNED) -->
+        <rect x="530" y="35" width="170" height="80" rx="8" fill="#131722" stroke="#4b5563" stroke-width="1.5"/>
+        <text x="615" y="62" fill="#e6eaf2" font-family="monospace" font-size="13" font-weight="bold" text-anchor="middle">dmp-discovery</text>
+        <text x="615" y="82" fill="#8b95a8" font-family="sans-serif" font-size="11" text-anchor="middle">QUEUED (0%)</text>
+        <text x="615" y="100" fill="#8b95a8" font-family="sans-serif" font-size="10" text-anchor="middle">WLC Poll + BLE/Wi-Fi Mesh</text>
+
+        <!-- dmp-transport (PLANNED) -->
+        <rect x="270" y="175" width="180" height="75" rx="8" fill="#131722" stroke="#4b5563" stroke-width="1.5"/>
+        <text x="360" y="202" fill="#e6eaf2" font-family="monospace" font-size="13" font-weight="bold" text-anchor="middle">dmp-transport</text>
+        <text x="360" y="222" fill="#8b95a8" font-family="sans-serif" font-size="11" text-anchor="middle">QUEUED (0%)</text>
+        <text x="360" y="240" fill="#8b95a8" font-family="sans-serif" font-size="10" text-anchor="middle">QUIC/TCP &amp; FP8 Relay</text>
+
+        <!-- dmp-adapter (PLANNED) -->
+        <rect x="30" y="260" width="200" height="65" rx="8" fill="#131722" stroke="#4b5563" stroke-width="1.5"/>
+        <text x="130" y="285" fill="#e6eaf2" font-family="monospace" font-size="13" font-weight="bold" text-anchor="middle">dmp-adapter</text>
+        <text x="130" y="305" fill="#8b95a8" font-family="sans-serif" font-size="10" text-anchor="middle">llama.cpp RPC / vLLM Wrapper</text>
+
+        <!-- Sinapse Integration (PLANNED) -->
+        <rect x="490" y="260" width="200" height="65" rx="8" fill="#131722" stroke="#8b5cf6" stroke-width="1.5"/>
+        <text x="590" y="285" fill="#e6eaf2" font-family="monospace" font-size="13" font-weight="bold" text-anchor="middle">Sinapse Visualizer</text>
+        <text x="590" y="305" fill="#8b5cf6" font-family="sans-serif" font-size="10" text-anchor="middle">L1-L4 Live LLT Graph Export</text>
+      </svg>
+      <div class="legend">
+        <span><i class="dot" style="background: var(--green);"></i> Complete</span>
+        <span><i class="dot" style="background: var(--amber);"></i> Active Development</span>
+        <span><i class="dot" style="background: #4b5563;"></i> Planned</span>
+        <span><i class="dot" style="background: var(--purple);"></i> Ecosystem Integration</span>
+      </div>
+    </div>
+
+    <!-- Phase Progress Bars -->
+    <div class="card">
+      <div class="card-title">Milestone Breakdown</div>
+      <div id="phase-bars"></div>
+    </div>
+  </div>
+
+  <!-- Detailed Phase Cards -->
+  <div class="phases-grid" id="phase-cards"></div>
+
+  <script>
+    // Update task statuses ('done', 'wip', 'todo') here to auto-recalculate the dashboard
+    const phases = [
+      {
+        title: "Phase 1: Protocol & Wire Spec",
+        color: "#10b981",
+        tasks: [
+          { text: "Use Case 1 (Enterprise WLC) & Use Case 2 (Mesh) architecture", status: "done" },
+          { text: "4-Tier Hardware Memory Classification rules (Cat 1–4)", status: "done" },
+          { text: "Layer Location Table (LLT) & Pipeline Parallelism flow", status: "done" },
+          { text: "Canonical telemetry.proto schema & JSON wire format", status: "done" },
+          { text: "Inference Engine Wrapper specification", status: "done" }
+        ]
+      },
+      {
+        title: "Phase 2: Core Rust & Profiler",
+        color: "#f59e0b",
+        tasks: [
+          { text: "Initialize Cargo workspace & prost protobuf build", status: "wip" },
+          { text: "dmp-probe: Memory tier detector (VRAM, LPDDR, ZRAM)", status: "todo" },
+          { text: "dmp-probe: Wireless PHY rate, BSSID, and RTT collector", status: "todo" },
+          { text: "dmp-scheduler: LLT layer bin-packing solver", status: "todo" }
+        ]
+      },
+      {
+        title: "Phase 3: Discovery & Transport",
+        color: "#3b82f6",
+        tasks: [
+          { text: "Enterprise WLC SNMPv3 / REST topology poller", status: "todo" },
+          { text: "Mobile Mesh BLE discovery + 5/6GHz Wi-Fi upgrade", status: "todo" },
+          { text: "UDP heartbeat gossip protocol for mobile standby", status: "todo" },
+          { text: "P2P Pipeline Relay with FP8/INT8 tensor compression", status: "todo" }
+        ]
+      },
+      {
+        title: "Phase 4: Runtime & Sinapse",
+        color: "#8b5cf6",
+        tasks: [
+          { text: "llama.cpp rpc-server process supervisor & wrapper", status: "todo" },
+          { text: "vLLM / llm-d cluster routing adapter", status: "todo" },
+          { text: "Dynamic LLT failover & thermal throttle rebalancing", status: "todo" },
+          { text: "Sinapse Rust OSI Topology Modeler live JSON export", status: "todo" }
+        ]
+      }
+    ];
+
+    let totalTasks = 0;
+    let completedWeight = 0;
+
+    const barsContainer = document.getElementById("phase-bars");
+    const cardsContainer = document.getElementById("phase-cards");
+
+    phases.forEach(phase => {
+      let phasePoints = 0;
+      phase.tasks.forEach(t => {
+        totalTasks++;
+        if (t.status === "done") { phasePoints += 1; completedWeight += 1; }
+        if (t.status === "wip") { phasePoints += 0.5; completedWeight += 0.5; }
+      });
+
+      const pct = Math.round((phasePoints / phase.tasks.length) * 100);
+
+      // Render progress bar
+      barsContainer.innerHTML += `
+        <div class="phase-item">
+          <div class="phase-header">
+            <span>${phase.title}</span>
+            <span class="phase-pct">${pct}%</span>
+          </div>
+          <div class="bar-bg">
+            <div class="bar-fill" style="width: ${pct}%; background: ${phase.color};"></div>
+          </div>
+        </div>
+      `;
+
+      // Render task card
+      const taskHtml = phase.tasks.map(t => {
+        const pillClass = t.status === "done" ? "pill-done" : t.status === "wip" ? "pill-wip" : "pill-todo";
+        const pillLabel = t.status === "done" ? "DONE" : t.status === "wip" ? "WIP" : "TODO";
+        return `
+          <li class="${t.status === 'done' ? 'done' : ''}">
+            <span class="status-pill ${pillClass}">${pillLabel}</span>
+            <span>${t.text}</span>
+          </li>
+        `;
+      }).join("");
+
+      cardsContainer.innerHTML += `
+        <div class="card">
+          <div class="card-title">
+            <span>${phase.title}</span>
+            <span style="font-family: var(--font-mono);">${pct}%</span>
+          </div>
+          <ul class="task-list">${taskHtml}</ul>
+        </div>
+      `;
+    });
+
+    const overallPct = Math.round((completedWeight / totalTasks) * 100);
+    document.getElementById("overall-pct").textContent = `${overallPct}%`;
+  </script>
+</body>
+</html>

@@ -1,0 +1,3 @@
+# Goal: Package WLC and mesh discovery implementations.
+# Required dependencies: tokio, serde, thiserror, QUIC/TCP networking,
+# and platform BLE or Wi-Fi APIs.

@@ -1,0 +1,37 @@
+{
+  "worker_id": "ID-03",
+  "role": "NODE_ROLE_WORKER",
+  "control_endpoint": "192.168.49.14:9000",
+  "tensor_endpoint": "192.168.49.14:9001",
+  "memory_tiers": [
+    {
+      "category": "MEMORY_CATEGORY_CAT2_SYS_RAM",
+      "total_bytes": 12884901888,
+      "available_bytes": 6442450944,
+      "bandwidth_mbps": 25600,
+      "hardware_label": "LPDDR5"
+    },
+    {
+      "category": "MEMORY_CATEGORY_CAT3_NVME_SWAP",
+      "total_bytes": 2147483648,
+      "available_bytes": 2147483648,
+      "bandwidth_mbps": 1800,
+      "hardware_label": "UFS-Virtual-RAM"
+    }
+  ],
+  "network": {
+    "link_type": "WIFI_GENERATION_WIFI_6",
+    "phy_rate_mbps": 866,
+    "rtt_microseconds": 3400,
+    "wireless_hops": 1,
+    "associated_ap_bssid": ""
+  },
+  "device": {
+    "soc_or_cpu_model": "Qualcomm Snapdragon 7s Gen 3",
+    "cpu_utilization_pct": 14.2,
+    "thermal_throttling": false,
+    "battery_powered": true,
+    "battery_level_pct": 82
+  },
+  "timestamp_unix_ms": 1796450520000
+}

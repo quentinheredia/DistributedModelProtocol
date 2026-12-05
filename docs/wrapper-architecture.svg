@@ -1,0 +1,122 @@
+<svg viewBox="0 0 960 620" width="100%" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <marker id="arrow-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#3b82f6" />
+    </marker>
+    <marker id="arrow-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#10b981" />
+    </marker>
+    <marker id="arrow-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#f59e0b" />
+    </marker>
+    <marker id="arrow-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#8b95a8" />
+    </marker>
+  </defs>
+
+  
+  <rect width="960" height="620" rx="12" fill="#0b0d12" />
+
+  
+  <text x="32" y="38" fill="#e6eaf2" font-family="Inter, -apple-system, sans-serif" font-size="18" font-weight="700">DMP Inference Engine Wrapper &amp; Pipeline Relay Architecture</text>
+  <text x="32" y="58" fill="#8b95a8" font-family="JetBrains Mono, monospace" font-size="12">Control Plane (Protobuf/QUIC) vs. Data Plane (Sequential Pipeline Parallelism)</text>
+
+  
+  <rect x="32" y="80" width="896" height="225" rx="10" fill="#131722" stroke="#3b82f6" stroke-width="2" />
+  <rect x="32" y="80" width="896" height="32" rx="10" fill="#1a2438" />
+  <text x="48" y="101" fill="#60a5fa" font-family="JetBrains Mono, monospace" font-size="13" font-weight="700">HOST NODE (Role H — Orchestrator &amp; Primary Compute Anchor)</text>
+
+  
+  <rect x="52" y="128" width="250" height="72" rx="6" fill="#0f131c" stroke="#2a344a" stroke-width="1.5" />
+  <text x="66" y="150" fill="#e6eaf2" font-family="Inter, sans-serif" font-size="13" font-weight="600">Discovery &amp; Topology</text>
+  <text x="66" y="169" fill="#8b95a8" font-family="Inter, sans-serif" font-size="11">• BLE / 5–6GHz Mesh Handshake</text>
+  <text x="66" y="185" fill="#8b95a8" font-family="Inter, sans-serif" font-size="11">• WLC SNMPv3 / REST AP Poller</text>
+
+  
+  <rect x="342" y="128" width="260" height="72" rx="6" fill="#0f131c" stroke="#2a344a" stroke-width="1.5" />
+  <text x="356" y="150" fill="#e6eaf2" font-family="Inter, sans-serif" font-size="13" font-weight="600">LLT Partition Solver (dmp-core)</text>
+  <text x="356" y="169" fill="#8b95a8" font-family="Inter, sans-serif" font-size="11">• Memory Tier Filter (Cat 1–4)</text>
+  <text x="356" y="185" fill="#8b95a8" font-family="Inter, sans-serif" font-size="11">• Hop Count &amp; Airtime Cost Weighting</text>
+
+  
+  <rect x="642" y="128" width="266" height="158" rx="6" fill="#161d2e" stroke="#3b82f6" stroke-width="1.5" />
+  <text x="656" y="152" fill="#93c5fd" font-family="Inter, sans-serif" font-size="13" font-weight="700">Host Inference Engine</text>
+  <text x="656" y="170" fill="#e6eaf2" font-family="JetBrains Mono, monospace" font-size="11">llama.cpp / vLLM / llm-d</text>
+  <line x1="656" y1="180" x2="892" y2="180" stroke="#2a344a" stroke-width="1" />
+  <text x="656" y="198" fill="#8b95a8" font-family="Inter, sans-serif" font-size="11">• Cat 1 GPU Anchor (Prefill + L1–L2)</text>
+  <text x="656" y="216" fill="#8b95a8" font-family="Inter, sans-serif" font-size="11">• Token Sampler &amp; Detokenizer</text>
+  <text x="656" y="234" fill="#8b95a8" font-family="Inter, sans-serif" font-size="11">• KV Cache Root Management</text>
+  <rect x="656" y="248" width="236" height="24" rx="4" fill="#1e293b" />
+  <text x="774" y="264" fill="#60a5fa" font-family="JetBrains Mono, monospace" font-size="10" text-anchor="middle">ACTIVE SHARD: Layers L1 – L2</text>
+
+  
+  <rect x="52" y="218" width="550" height="68" rx="6" fill="#0f131c" stroke="#2a344a" stroke-width="1.5" />
+  <text x="66" y="240" fill="#e6eaf2" font-family="Inter, sans-serif" font-size="13" font-weight="600">Inference Engine Adapter &amp; Transport Multiplexer (dmp-adapter / dmp-transport)</text>
+  <text x="66" y="259" fill="#8b95a8" font-family="Inter, sans-serif" font-size="11">Translates LLT into backend --rpc / --tensor-split topology and manages out-of-band Protobuf control streams</text>
+  <text x="66" y="274" fill="#8b95a8" font-family="Inter, sans-serif" font-size="11">with Worker daemons while keeping high-throughput tensor activations off the control socket.</text>
+
+  
+  <line x1="302" y1="164" x2="336" y2="164" stroke="#8b95a8" stroke-width="1.5" marker-end="url(#arrow-muted)" />
+  <line x1="472" y1="200" x2="472" y2="213" stroke="#8b95a8" stroke-width="1.5" marker-end="url(#arrow-muted)" />
+  <line x1="602" y1="252" x2="636" y2="252" stroke="#3b82f6" stroke-width="1.5" marker-end="url(#arrow-blue)" />
+
+  
+  <rect x="32" y="375" width="415" height="215" rx="10" fill="#131722" stroke="#10b981" stroke-width="2" />
+  <rect x="32" y="375" width="415" height="32" rx="10" fill="#122822" />
+  <text x="48" y="396" fill="#34d399" font-family="JetBrains Mono, monospace" font-size="13" font-weight="700">WORKER 01 (ID-02 — Wired 10GbE / Cat 2 DDR5)</text>
+
+  <rect x="50" y="422" width="379" height="68" rx="6" fill="#0f131c" stroke="#2a344a" stroke-width="1.5" />
+  <text x="64" y="443" fill="#e6eaf2" font-family="Inter, sans-serif" font-size="13" font-weight="600">dmp-worker Daemon (Rust)</text>
+  <text x="64" y="461" fill="#8b95a8" font-family="Inter, sans-serif" font-size="11">• dmp-probe: Reports DDR5 capacity, PHY rate &amp; RTT telemetry</text>
+  <text x="64" y="477" fill="#8b95a8" font-family="Inter, sans-serif" font-size="11">• dmp-transport: Ingress/Egress proxy + FP8/INT8 quantizer</text>
+
+  <rect x="50" y="504" width="379" height="70" rx="6" fill="#13221e" stroke="#10b981" stroke-width="1.5" />
+  <text x="64" y="525" fill="#6ee7b7" font-family="Inter, sans-serif" font-size="13" font-weight="600">Local Runtime Backend (Loopback RPC)</text>
+  <text x="64" y="543" fill="#8b95a8" font-family="Inter, sans-serif" font-size="11">llama.cpp rpc-server / vLLM Worker Process</text>
+  <text x="64" y="560" fill="#34d399" font-family="JetBrains Mono, monospace" font-size="10">ACTIVE SHARD: Layers L3 – L4  |  NEXT HOP: 192.168.49.14:9001</text>
+
+  <line x1="239" y1="490" x2="239" y2="500" stroke="#10b981" stroke-width="1.5" marker-end="url(#arrow-green)" />
+
+  
+  <rect x="513" y="375" width="415" height="215" rx="10" fill="#131722" stroke="#f59e0b" stroke-width="2" />
+  <rect x="513" y="375" width="415" height="32" rx="10" fill="#292013" />
+  <text x="529" y="396" fill="#fbbf24" font-family="JetBrains Mono, monospace" font-size="13" font-weight="700">WORKER 02 (ID-03 — 5/6GHz Wi-Fi / Cat 2 LPDDR5)</text>
+
+  <rect x="531" y="422" width="379" height="68" rx="6" fill="#0f131c" stroke="#2a344a" stroke-width="1.5" />
+  <text x="545" y="443" fill="#e6eaf2" font-family="Inter, sans-serif" font-size="13" font-weight="600">dmp-worker Daemon (Rust — &lt;25MB RSS)</text>
+  <text x="545" y="461" fill="#8b95a8" font-family="Inter, sans-serif" font-size="11">• dmp-probe: Reports LPDDR5 + Virtual RAM &amp; Wi-Fi 6 link</text>
+  <text x="545" y="477" fill="#8b95a8" font-family="Inter, sans-serif" font-size="11">• dmp-transport: Dequantizes ingress &amp; returns final logits</text>
+
+  <rect x="531" y="504" width="379" height="70" rx="6" fill="#241c11" stroke="#f59e0b" stroke-width="1.5" />
+  <text x="545" y="525" fill="#fcd34d" font-family="Inter, sans-serif" font-size="13" font-weight="600">Local Runtime Backend (Mobile CPU / NPU)</text>
+  <text x="545" y="543" fill="#8b95a8" font-family="Inter, sans-serif" font-size="11">llama.cpp rpc-server (Loopback Socket)</text>
+  <text x="545" y="560" fill="#fbbf24" font-family="JetBrains Mono, monospace" font-size="10">ACTIVE SHARD: Layers L5 – L6  |  NEXT HOP: HOST (Role H)</text>
+
+  <line x1="720" y1="490" x2="720" y2="500" stroke="#f59e0b" stroke-width="1.5" marker-end="url(#arrow-amber)" />
+
+  
+  
+  <line x1="140" y1="286" x2="140" y2="369" stroke="#8b95a8" stroke-width="1.5" stroke-dasharray="4 4" marker-end="url(#arrow-muted)" />
+  <rect x="65" y="322" width="150" height="20" rx="4" fill="#0b0d12" stroke="#2a344a" />
+  <text x="140" y="335" fill="#8b95a8" font-family="JetBrains Mono, monospace" font-size="10" text-anchor="middle">Control (Protobuf)</text>
+
+  
+  <line x1="560" y1="286" x2="560" y2="369" stroke="#8b95a8" stroke-width="1.5" stroke-dasharray="4 4" marker-end="url(#arrow-muted)" />
+  <rect x="485" y="322" width="150" height="20" rx="4" fill="#0b0d12" stroke="#2a344a" />
+  <text x="560" y="335" fill="#8b95a8" font-family="JetBrains Mono, monospace" font-size="10" text-anchor="middle">Control (UDP/QUIC)</text>
+
+  
+  <path d="M 680 286 L 680 315 L 350 315 L 350 369" fill="none" stroke="#3b82f6" stroke-width="2.5" marker-end="url(#arrow-blue)" />
+  <rect x="370" y="305" width="230" height="20" rx="4" fill="#161d2e" stroke="#3b82f6" />
+  <text x="485" y="318" fill="#93c5fd" font-family="JetBrains Mono, monospace" font-size="10" font-weight="600" text-anchor="middle">1. Activations (L1–L2 Out)</text>
+
+  
+  <line x1="447" y1="456" x2="507" y2="456" stroke="#10b981" stroke-width="2.5" marker-end="url(#arrow-green)" />
+  <rect x="451" y="425" width="58" height="24" rx="4" fill="#122822" stroke="#10b981" />
+  <text x="480" y="440" fill="#6ee7b7" font-family="JetBrains Mono, monospace" font-size="9" font-weight="700" text-anchor="middle">2. P2P</text>
+
+  
+  <line x1="810" y1="375" x2="810" y2="292" stroke="#f59e0b" stroke-width="2.5" marker-end="url(#arrow-amber)" />
+  <rect x="735" y="322" width="150" height="20" rx="4" fill="#241c11" stroke="#f59e0b" />
+  <text x="810" y="335" fill="#fcd34d" font-family="JetBrains Mono, monospace" font-size="10" font-weight="600" text-anchor="middle">3. Final Token Logits</text>
+</svg>

@@ -1,0 +1,2 @@
+# Goal: Package runtime adapters and process supervision for inference backends.
+# Required dependencies: tokio, async-trait, serde, thiserror, and backend CLI integrations.

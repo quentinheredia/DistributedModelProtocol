@@ -1,0 +1,2 @@
+# Goal: Package cross-platform hardware and network telemetry collection.
+# Required dependencies: sysinfo, tokio, thiserror, and platform-specific OS APIs.

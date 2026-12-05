@@ -1,0 +1,2 @@
+# Goal: Package control-plane, tensor relay, framing, and compression transport.
+# Required dependencies: tokio, quinn or QUIC support, bytes, thiserror, and serde.
