@@ -6,7 +6,7 @@
 
 The **Distributed Model Protocol (DMP)** is a hardware- and network-aware orchestration protocol designed to distribute and execute Large Language Model (LLM) inference across heterogeneous consumer and enterprise devices.
 
-Rather than relying on monolithic GPU clusters or cloud APIs, DMP pools fragmented compute, unified memory, and wireless/wired network capacity across local devices—such as desktops, laptops, and smartphones—to run models that exceed the memory limits of any single node. The protocol bridges physical network telemetry with neural network layer partitioning, dynamically mapping transformer blocks to the most capable hardware on the network while accounting for wireless bandwidth, hop counts, and memory throughput.
+Rather than relying on monolithic GPU clusters or cloud APIs, DMP pools fragmented compute, unified memory, and wireless/wired network capacity across local devicessuch as desktops, laptops, and smartphonesto run models that exceed the memory limits of any single node. The protocol bridges physical network telemetry with neural network layer partitioning, dynamically mapping transformer blocks to the most capable hardware on the network while accounting for wireless bandwidth, hop counts, and memory throughput.
 
 ---
 
@@ -30,7 +30,7 @@ Designed for institutional, office, or lab environments operating managed wirele
 * **Applications:** Sovereign, air-gapped enterprise AI assistants, local code generation, and internal document processing where data cannot leave the local VLAN.
 
 ### Use Case 2: Autonomous Mobile Device Mesh
-Designed for decentralized, ad-hoc environments where no managed enterprise controller exists—such as field operations, mobile workstations, or peer-to-peer consumer setups[cite: 1].
+Designed for decentralized, ad-hoc environments where no managed enterprise controller existssuch as field operations, mobile workstations, or peer-to-peer consumer setups[cite: 1].
 * **Target Scenario:** Linking nearby smartphones, tablets, and laptops (e.g., 3 to 8 devices in a single room or local hotspot) to run quantized local models completely offline[cite: 1, 2].
 * **Mechanism:** A designated **Host (`Role H`)** initializes discovery with nearby **Workers (`Role W`)** via Bluetooth, upgrades high-throughput links to 5GHz/6GHz Wi-Fi bands, and establishes direct transport channels to pass model activations sequentially across nodes[cite: 1, 2].
 * **Applications:** Off-grid field intelligence, privacy-first personal AI clusters using existing household hardware, and collaborative local inference without internet connectivity.
@@ -49,7 +49,7 @@ Upon connection, Worker nodes transmit a hardware telemetry payload to the Host 
 * **Memory Metrics:** Total system RAM (`RAM`), currently available RAM (`A.RAM`), memory bus speed, and storage-backed virtual memory availability (`Sysmem`)[cite: 2, 4].
 * **Device Telemetry (`DT`):** Processor class, GPU availability, and thermal/CPU utilization state[cite: 2, 4].
 
-Using this telemetry, the Host constructs and maintains the **Layer Location Table (`LLT`)**—a dynamic routing and execution map that assigns discrete blocks of transformer layers (e.g., `L1–L2`, `L3–L4`, `L5–L6`) to specific Worker IDs (`ID-01` through `ID-04+`)[cite: 2].
+Using this telemetry, the Host constructs and maintains the **Layer Location Table (`LLT`)**a dynamic routing and execution map that assigns discrete blocks of transformer layers (e.g., `L1–L2`, `L3–L4`, `L5–L6`) to specific Worker IDs (`ID-01` through `ID-04+`)[cite: 2].
 
 ---
 
