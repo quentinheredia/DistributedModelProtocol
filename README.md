@@ -1,12 +1,12 @@
 # Distributed Model Protocol (DMP)
 
-> **Status:** RFC / Technical Specification (`v0.1.0`)  
+> **Status:** Draft specification (`v0.1.0`). The Rust workspace is scaffolded (crate and module layout, protobuf definitions) but has no working implementation yet.  
 > **Core Runtime:** Rust (`tokio`, `prost`, `sysinfo`)  
 > **Execution Backends:** `llama.cpp` RPC / `vLLM` / `llm-d`  
 
 The **Distributed Model Protocol (DMP)** is a hardware- and network-aware orchestration protocol designed to distribute and execute Large Language Model (LLM) inference across heterogeneous consumer and enterprise devices.
 
-Rather than relying on monolithic GPU clusters or cloud APIs, DMP pools fragmented compute, unified memory, and wireless/wired network capacity across local devicessuch as desktops, laptops, and smartphonesto run models that exceed the memory limits of any single node. The protocol bridges physical network telemetry with neural network layer partitioning, dynamically mapping transformer blocks to the most capable hardware on the network while accounting for wireless bandwidth, hop counts, and memory throughput.
+Rather than relying on monolithic GPU clusters or cloud APIs, DMP pools fragmented compute, unified memory, and wireless/wired network capacity across local devices (desktops, laptops and smartphones) to run models that exceed the memory limits of any single node. The protocol bridges physical network telemetry with neural network layer partitioning, dynamically mapping transformer blocks to the most capable hardware on the network while accounting for wireless bandwidth, hop counts, and memory throughput.
 
 ---
 
@@ -26,13 +26,13 @@ Rather than relying on monolithic GPU clusters or cloud APIs, DMP pools fragment
 ### Use Case 1: Enterprise & Managed Campus Networks (Primary)
 Designed for institutional, office, or lab environments operating managed wireless infrastructure (Wireless LAN Controllers, Wireless Access Points, and L2/L3 switching) alongside dedicated desktop workstations.
 * **Target Scenario:** Pooling an office's existing desktop GPUs, employee laptops, and edge devices to run private, on-premise LLMs without purchasing dedicated AI server racks.
-* **Mechanism:** A hardwired **Orchestrator Desktop** (acting as the primary compute anchor) queries the Wireless LAN Controller (WLC) to resolve client-to-AP associations and leverages local data switching (bypassing CAPWAP controller tunnels) to distribute lighter model layers to wireless worker nodes[cite: 5].
+* **Mechanism:** A hardwired **Orchestrator Desktop** (acting as the primary compute anchor) queries the Wireless LAN Controller (WLC) to resolve client-to-AP associations and leverages local data switching (bypassing CAPWAP controller tunnels) to distribute lighter model layers to wireless worker nodes.
 * **Applications:** Sovereign, air-gapped enterprise AI assistants, local code generation, and internal document processing where data cannot leave the local VLAN.
 
 ### Use Case 2: Autonomous Mobile Device Mesh
-Designed for decentralized, ad-hoc environments where no managed enterprise controller existssuch as field operations, mobile workstations, or peer-to-peer consumer setups[cite: 1].
-* **Target Scenario:** Linking nearby smartphones, tablets, and laptops (e.g., 3 to 8 devices in a single room or local hotspot) to run quantized local models completely offline[cite: 1, 2].
-* **Mechanism:** A designated **Host (`Role H`)** initializes discovery with nearby **Workers (`Role W`)** via Bluetooth, upgrades high-throughput links to 5GHz/6GHz Wi-Fi bands, and establishes direct transport channels to pass model activations sequentially across nodes[cite: 1, 2].
+Designed for decentralized, ad-hoc environments where no managed enterprise controller exists, such as field operations, mobile workstations, or peer-to-peer consumer setups.
+* **Target Scenario:** Linking nearby smartphones, tablets, and laptops (e.g., 3 to 8 devices in a single room or local hotspot) to run quantized local models completely offline.
+* **Mechanism:** A designated **Host (`Role H`)** initializes discovery with nearby **Workers (`Role W`)** via Bluetooth, upgrades high-throughput links to 5GHz/6GHz Wi-Fi bands, and establishes direct transport channels to pass model activations sequentially across nodes.
 * **Applications:** Off-grid field intelligence, privacy-first personal AI clusters using existing household hardware, and collaborative local inference without internet connectivity.
 
 ---
@@ -40,16 +40,16 @@ Designed for decentralized, ad-hoc environments where no managed enterprise cont
 ## 2. Core Architecture & Protocol Mechanics
 
 ### Node Roles
-* **Host / Orchestrator (`Role H`):** The control-plane node responsible for topology discovery, hardware telemetry aggregation, Layer Location Table (`LLT`) generation, and prompt/token orchestration[cite: 1, 2]. In hybrid setups with a dedicated GPU, the Host also acts as the primary compute anchor for the heaviest model layers[cite: 5].
-* **Worker (`Role W`):** Downstream compute nodes that broadcast hardware capabilities upon handshake, host assigned model layer blocks in memory, compute forward-pass tensor activations, and forward outputs to the next hop in the inference pipeline[cite: 1, 2].
+* **Host / Orchestrator (`Role H`):** The control-plane node responsible for topology discovery, hardware telemetry aggregation, Layer Location Table (`LLT`) generation, and prompt/token orchestration. In hybrid setups with a dedicated GPU, the Host also acts as the primary compute anchor for the heaviest model layers.
+* **Worker (`Role W`):** Downstream compute nodes that broadcast hardware capabilities upon handshake, host assigned model layer blocks in memory, compute forward-pass tensor activations, and forward outputs to the next hop in the inference pipeline.
 
 ### Telemetry & The Layer Location Table (`LLT`)
 Upon connection, Worker nodes transmit a hardware telemetry payload to the Host containing:
-* **Network Metrics:** Wi-Fi generation (`WiFi=5`, `WiFi=6`, `WiFi=7`), wireless link speed, and physical hop distance[cite: 2].
-* **Memory Metrics:** Total system RAM (`RAM`), currently available RAM (`A.RAM`), memory bus speed, and storage-backed virtual memory availability (`Sysmem`)[cite: 2, 4].
-* **Device Telemetry (`DT`):** Processor class, GPU availability, and thermal/CPU utilization state[cite: 2, 4].
+* **Network Metrics:** Wi-Fi generation (`WiFi=5`, `WiFi=6`, `WiFi=7`), wireless link speed, and physical hop distance.
+* **Memory Metrics:** Total system RAM (`RAM`), currently available RAM (`A.RAM`), memory bus speed, and storage-backed virtual memory availability (`Sysmem`).
+* **Device Telemetry (`DT`):** Processor class, GPU availability, and thermal/CPU utilization state.
 
-Using this telemetry, the Host constructs and maintains the **Layer Location Table (`LLT`)**a dynamic routing and execution map that assigns discrete blocks of transformer layers (e.g., `L1–L2`, `L3–L4`, `L5–L6`) to specific Worker IDs (`ID-01` through `ID-04+`)[cite: 2].
+Using this telemetry, the Host constructs and maintains the **Layer Location Table (`LLT`)**a dynamic routing and execution map that assigns discrete blocks of transformer layers (e.g., `L1–L2`, `L3–L4`, `L5–L6`) to specific Worker IDs (`ID-01` through `ID-04+`).
 
 ---
 
@@ -62,14 +62,14 @@ To prevent slow storage or congested links from stalling token generation, DMP e
 | **Category 1** *(Highest)* | Dedicated & Soldered GPUs | Discrete PCIe GPUs (Desktop), Apple Silicon Unified GPU cores | **Strictly Favored:** Takes absolute priority for caching the most frequently accessed layers and heavy prefill operations. |
 | **Category 2** | High-Speed System RAM | Soldered `LPDDR5X`/`LPDDR6X` (ARM laptops, modern smartphones), `LPCAMM`, Desktop `DDR5`/`DDR4` | **Primary Worker Tier:** Hosts sequential transformer blocks across mobile and laptop nodes based on available capacity and bus speed. |
 | **Category 3** | NVMe Flash / Virtual RAM | Mobile OS virtual memory swap (e.g., `12GB + 2GB` RAM expansion on Snapdragon devices), PCIe NVMe SSDs | **Overflow Buffer:** Used strictly when physical RAM is exhausted to hold dormant or infrequently accessed layer weights. |
-| **Category 4** *(Lowest)* | Legacy Storage | SATA SSDs, Mechanical SATA HDDs | **Ignored:** Completely excluded from allocation unless it is the sole storage medium available on the network[cite: 3]. |
+| **Category 4** *(Lowest)* | Legacy Storage | SATA SSDs, Mechanical SATA HDDs | **Ignored:** Completely excluded from allocation unless it is the sole storage medium available on the network. |
 
 ---
 
 ## 4. Wire Protocol & Telemetry Handshake (`dmp.v1`)
 
 To minimize airtime contention on single-duplex 5/6GHz wireless links while keeping mobile background overhead low, DMP separates control-plane telemetry from data-plane tensor streaming:
-* **Discovery & Handshake:** Initiated over BLE or WLC polling, upgraded to a multiplexed transport stream (`QUIC` or `TCP` with `TCP_NODELAY`) for initial registration[cite: 1, 5].
+* **Discovery & Handshake:** Initiated over BLE or WLC polling, upgraded to a multiplexed transport stream (`QUIC` or `TCP` with `TCP_NODELAY`) for initial registration.
 * **Wire Serialization:** **Protocol Buffers (`proto3`)** for compact binary framing over wireless hops, with a 1:1 JSON mapping for REST/WLC integration and debugging.
 
 ### 4.1 Protocol Buffers Schema (`proto/dmp/v1/telemetry.proto`)
