@@ -28,11 +28,11 @@
 - [x] Specify Inference Engine Wrapper architecture (`dmp-adapter` + `dmp-transport`).
 
 ### Phase 2: Core Rust Workspace & Hardware Profiler (`25%` Complete)
-- [ ] Initialize Cargo workspace (`dmp-core`, `dmp-probe`, `dmp-discovery`, `dmp-transport`, `dmp-adapter`).
-- [ ] Implement `prost` build script (`build.rs`) to compile `telemetry.proto` into zero-copy Rust structs.
-- [ ] **`dmp-probe` (Memory Classifier):** Detect discrete/unified VRAM (`Cat 1`), `LPDDR`/`DDR` capacity & speed (`Cat 2`), and OS swap/ZRAM (`Cat 3`).
-- [ ] **`dmp-probe` (Network Telemetry):** Query active Wi-Fi PHY rate, generation (`Wi-Fi 5/6/7`), BSSID, and ICMP/UDP RTT to Host.
-- [ ] **`dmp-scheduler` (LLT Solver):** Implement bin-packing algorithm that assigns contiguous layer blocks (`start_layer..=end_layer`) weighted by memory bandwidth and hop count.
+- [x] Initialize Cargo workspace (`dmp-core`, `dmp-probe`, `dmp-discovery`, `dmp-transport`, `dmp-adapter`).
+- [x] Implement `prost` build script (`build.rs`) to compile `telemetry.proto` into zero-copy Rust structs.
+- [ ] **`dmp-probe` (Memory Classifier; macOS done, Linux/Windows/Android pending):** Detect discrete/unified VRAM (`Cat 1`), `LPDDR`/`DDR` capacity & speed (`Cat 2`), and OS swap/ZRAM (`Cat 3`).
+- [ ] **`dmp-probe` (Network Telemetry; macOS done, Linux/Windows/Android pending):** Query active Wi-Fi PHY rate, generation (`Wi-Fi 5/6/7`), BSSID, and ICMP/UDP RTT to Host.
+- [x] **`dmp-scheduler` (LLT Solver, in `dmp-core`):** Implement bin-packing algorithm that assigns contiguous layer blocks (`start_layer..=end_layer`) weighted by memory bandwidth and hop count.
 
 ### Phase 3: Discovery & Transport Layer (`0%` Complete)
 - [ ] **Enterprise Discovery (`dmp-discovery::wlc`):** Implement SNMPv3 / REST API poller for WLC client-to-AP association mapping (Use Case 1).

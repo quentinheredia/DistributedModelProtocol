@@ -1,0 +1,21 @@
+{
+  "worker_id": "ID-01",
+  "role": "NODE_ROLE_HOST",
+  "control_endpoint": "192.168.49.10:9000",
+  "tensor_endpoint": "192.168.49.10:9001",
+  "memory_tiers": [
+    {
+      "category": "MEMORY_CATEGORY_CAT1_GPU",
+      "total_bytes": 12884901888,
+      "available_bytes": 11811160064,
+      "bandwidth_mbps": 504000,
+      "hardware_label": "RTX 4070"
+    }
+  ],
+  "network": {
+    "link_type": "WIFI_GENERATION_WIRED",
+    "phy_rate_mbps": 10000,
+    "rtt_microseconds": 0,
+    "wireless_hops": 0
+  }
+}

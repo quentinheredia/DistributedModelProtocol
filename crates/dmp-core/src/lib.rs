@@ -1,3 +1,20 @@
-//! Goal: Define the public dmp-core API and module exports.
-//! Required exports: shared types, strongly typed errors, memory classification,
-//! the LLT solver, and protobuf integration.
+//! Shared DMP types, memory tier rules, and the Layer Location Table solver.
+
+mod error;
+mod memory;
+mod scheduler;
+mod types;
+
+#[cfg(test)]
+mod tests;
+
+/// Types generated from `proto/dmp/v1/telemetry.proto`, with proto3 JSON support.
+#[allow(clippy::all)] // generated code
+pub mod proto {
+    include!(concat!(env!("OUT_DIR"), "/dmp.v1.rs"));
+    include!(concat!(env!("OUT_DIR"), "/dmp.v1.serde.rs"));
+}
+
+pub use error::DmpError;
+pub use scheduler::{SolverConfig, solve_llt};
+pub use types::ModelMetadata;
