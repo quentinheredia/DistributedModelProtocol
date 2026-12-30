@@ -214,6 +214,7 @@ version = "0.1.0"
 dependencies = [
  "dmp-core",
  "prost",
+ "socket2",
  "thiserror",
  "tokio",
 ]

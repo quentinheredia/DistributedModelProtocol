@@ -1,5 +1,5 @@
-//! Role W command line. It can describe this machine and join a Host;
-//! running its assigned layers is still to come.
+//! Role W command line. It can describe this machine, and join a Host and
+//! pass its tensor traffic to a local llama.cpp `rpc-server`.
 
 use std::{
     io,
@@ -16,10 +16,14 @@ use dmp_probe::{
     ProbeError, collect_device_telemetry, collect_link_telemetry, collect_memory_tiers,
     collect_network_telemetry,
 };
-use dmp_transport::control::{ControlTimings, WorkerEvent, WorkerLink};
-use tokio::{signal, time::sleep};
+use dmp_transport::{
+    control::{ControlTimings, WorkerEvent, WorkerLink},
+    relay::{RelayEvent, run_relay},
+};
+use tokio::{net::TcpListener, signal, time::sleep};
 
 const DISCOVERY_PATIENCE: Duration = Duration::from_secs(5);
+const BYTES_PER_MIB: u64 = 1024 * 1024;
 const RETRY_DELAY: Duration = Duration::from_secs(2);
 
 /// A documentation-only address (RFC 5737), used to ask the OS for its default route.
@@ -67,6 +71,9 @@ struct JoinArgs {
     /// Host address (IP:port); found automatically when omitted
     #[arg(long)]
     host: Option<SocketAddr>,
+    /// Port of the llama.cpp rpc-server on this machine; it should listen on 127.0.0.1
+    #[arg(long, default_value_t = 50052)]
+    rpc_port: u16,
     /// Name of the cluster to look for
     #[arg(long, default_value = "dmp")]
     cluster: String,
@@ -118,7 +125,7 @@ async fn join(args: JoinArgs) -> Result<()> {
             _ = &mut interrupt => return Ok(()),
         };
         let outcome = match host {
-            Ok(host) => stay_joined(&args.node, host, interrupt.as_mut()).await,
+            Ok(host) => stay_joined(&args, host, interrupt.as_mut()).await,
             Err(error) => Err(error),
         };
         match outcome {
@@ -144,14 +151,18 @@ async fn locate_host(args: &JoinArgs, attempt: usize) -> Result<SocketAddr> {
 
 /// Returns `Ok` when interrupted by the user and an error when the Host is lost.
 async fn stay_joined(
-    node: &NodeArgs,
+    args: &JoinArgs,
     host: SocketAddr,
     interrupt: impl Future<Output = io::Result<()>>,
 ) -> Result<()> {
+    let node = &args.node;
     let local = local_address(host)?;
     let socket = tokio::net::UdpSocket::bind((local, node.control_port))
         .await
         .with_context(|| format!("listening on {local}:{}", node.control_port))?;
+    let tensor_listener = TcpListener::bind((local, node.tensor_port))
+        .await
+        .with_context(|| format!("listening on {local}:{}", node.tensor_port))?;
     let mut latest = describe(node, local, collect_link_telemetry(Some(host.ip()))).await?;
     eprintln!("contacting host {host}");
 
@@ -166,8 +177,12 @@ async fn stay_joined(
         },
         |event| report(&node.worker_id, event),
     );
+    // Ends together with the heartbeats, so a lost Host's connections are closed too.
+    let runtime = SocketAddr::from((Ipv4Addr::LOCALHOST, args.rpc_port));
+    let relay = run_relay(tensor_listener, host.ip(), runtime, report_relay);
     tokio::select! {
         result = heartbeats => Ok(result?),
+        () = relay => unreachable!("the relay runs until it is dropped"),
         _ = interrupt => Ok(link.leave(node.worker_id.clone()).await?),
     }
 }
@@ -194,6 +209,26 @@ fn report(worker_id: &str, event: WorkerEvent) {
                 eprintln!("table {version}: layers {start}-{end} in {tier}");
             }
         }
+    }
+}
+
+/// llama.cpp opens dozens of tiny connections while loading a model, so only those that
+/// moved a meaningful amount of data are worth a line.
+fn report_relay(event: RelayEvent) {
+    match event {
+        RelayEvent::Closed {
+            peer,
+            bytes_from_host,
+            bytes_to_host,
+        } if bytes_from_host + bytes_to_host >= BYTES_PER_MIB => eprintln!(
+            "tensor connection from {peer} closed: {} MiB in, {} MiB out",
+            bytes_from_host / BYTES_PER_MIB,
+            bytes_to_host / BYTES_PER_MIB,
+        ),
+        RelayEvent::Opened(_) | RelayEvent::Closed { .. } => {}
+        RelayEvent::Refused(peer) => eprintln!("refused {peer}: not the host"),
+        RelayEvent::Failed { peer, reason } => eprintln!("tensor connection from {peer}: {reason}"),
+        RelayEvent::AcceptFailed(reason) => eprintln!("could not accept a connection: {reason}"),
     }
 }
 

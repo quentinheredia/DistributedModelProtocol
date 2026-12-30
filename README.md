@@ -1,6 +1,6 @@
 # Distributed Model Protocol (DMP)
 
-> **Status:** Draft specification (`v0.1.0`). The wire schema and layer solver (`dmp-core`) work, `dmp-worker probe` measures the local machine (macOS only), and `dmp-host plan` runs the solver offline. `dmp-host serve` and `dmp-worker join` find each other on the local network and keep the layer table current as workers come and go. BLE and WLC discovery, tensor relay and inference are not implemented yet.  
+> **Status:** Draft specification (`v0.1.0`). The wire schema and layer solver (`dmp-core`) work, `dmp-worker probe` measures the local machine (macOS only), and `dmp-host plan` runs the solver offline. `dmp-host serve` and `dmp-worker join` find each other on the local network and keep the layer table current as workers come and go. Workers also proxy tensor traffic to a local llama.cpp `rpc-server`. Starting llama.cpp automatically, and BLE and WLC discovery, are not implemented yet.  
 > **Core Runtime:** Rust (`tokio`, `prost`, `sysinfo`)  
 > **Execution Backends:** `llama.cpp` RPC / `vLLM` / `llm-d`  
 
@@ -40,7 +40,15 @@ cargo run -p dmp-worker -- join --worker-id ID-02
 
 To try both on one machine, give the worker another port with `--control-port 9010`. If mDNS is blocked, pass `--host IP:9000` to the worker.
 
-> **Security:** the control plane is not encrypted or authenticated. Anyone on the network can join, so use it on trusted networks only.
+To serve tensors, each worker also needs llama.cpp's RPC server running on the same machine. The Homebrew build does not include it, so build llama.cpp with `-DGGML_RPC=ON` and start it on loopback:
+
+```bash
+ggml-rpc-server --host 127.0.0.1 --port 50052
+```
+
+Then, on the machine running `dmp-host`, point an RPC-enabled llama.cpp at the workers' tensor ports, for example `llama-cli -m model.gguf -ngl 99 --rpc 192.168.1.20:9001,192.168.1.21:9001`.
+
+> **Security:** nothing is encrypted or authenticated. Anyone on the network can join the control plane. Tensor connections are accepted only from the Host's IP address, which a determined attacker can fake. Use trusted networks only.
 
 ---
 
@@ -75,7 +83,7 @@ Designed for decentralized, ad-hoc environments where no managed enterprise cont
 
 ### Node Roles
 * **Host / Orchestrator (`Role H`):** The control-plane node responsible for topology discovery, hardware telemetry aggregation, Layer Location Table (`LLT`) generation, and prompt/token orchestration. In hybrid setups with a dedicated GPU, the Host also acts as the primary compute anchor for the heaviest model layers.
-* **Worker (`Role W`):** Downstream compute nodes that broadcast hardware capabilities upon handshake, host assigned model layer blocks in memory, compute forward-pass tensor activations, and forward outputs to the next hop in the inference pipeline.
+* **Worker (`Role W`):** Downstream compute nodes that broadcast hardware capabilities upon handshake, host assigned model layer blocks in memory, compute forward-pass tensor activations, and return outputs to the Host, which passes them to the next Worker (see [section 6](#6-transport--execution-strategy)).
 
 ### Telemetry & The Layer Location Table (`LLT`)
 Upon connection, Worker nodes transmit a hardware telemetry payload to the Host containing:
@@ -177,7 +185,7 @@ message LayerAssignment {
   uint32 start_layer = 2;          // Inclusive (e.g., 1)
   uint32 end_layer = 3;            // Inclusive (e.g., 4)
   MemoryCategory target_tier = 4;  // Which memory tier on the worker must hold weights
-  string next_hop_endpoint = 5;    // Tensor ingress of the next Worker in the pipeline
+  string next_hop_endpoint = 5;    // Next Worker in the pipeline; empty = Host. Unused by llama.cpp
 }
 
 message LayerLocationTable {
@@ -244,7 +252,7 @@ DMP does not reimplement matrix multiplication kernels or custom model loaders. 
 |  +-----------------------------------------------------------------+  |
 |  |                 Inference Engine Adapter (Rust)                 |  |
 |  |  - Translates LLT -> Backend Split Flags / RPC Worker List      |  |
-|  |  - Manages Pipeline Routing (Host -> W1 -> W2 -> Host)          |  |
+|  |  - Manages Pipeline Routing (Host -> W1 -> Host -> W2)          |  |
 |  +--------------------------------+--------------------------------+  |
 +-----------------------------------|-----------------------------------+
                                     | (Control: Protobuf / Data: Tensor Stream)
@@ -258,7 +266,7 @@ DMP does not reimplement matrix multiplication kernels or custom model loaders. 
 |  |    dmp-worker Daemon    |  |               |  |    dmp-worker Daemon    |  |
 |  |  - Hardware Profiler    |  |  Activations  |  |  - Hardware Profiler    |  |
 |  |  - Socket / Pipe Proxy  |  | ------------> |  |  - Socket / Pipe Proxy  |  |
-|  +------------+------------+  |  (P2P Relay)  |  +------------+------------+  |
+|  +------------+------------+  |  (via Host)   |  +------------+------------+  |
 |               |               |               |               |               |
 |               v               |               |               v               |
 |  +-------------------------+  |               |  +-------------------------+  |
@@ -275,7 +283,7 @@ Component Responsibilities
 
 3. Runtime Backend Adapter (dmp-adapter): Spawns and supervises local rpc-server processes (llama.cpp) or maps LLT assignments to vLLM / llm-d pipeline parallel groups.
 
-4. Pipeline Relay Proxy (dmp-transport): Enforces Pipeline Parallelism over wireless links (Host -> W1 -> W2 -> Host) with optional FP8 / INT8 activation compression prior to wireless transmission.
+4. Tensor Proxy (dmp-transport): Runs on each Worker and forwards the Host's llama.cpp RPC connections to an rpc-server that listens on loopback only. It refuses connections from any other address.
 
 ---0---
 
@@ -283,6 +291,8 @@ Component Responsibilities
 To overcome the physical constraints of half-duplex wireless media (CSMA/CA airtime contention) and mobile OS background process limits:
 
 Pipeline Parallelism (PP): Assigns sequential layer groups to workers rather than splitting single matrix multiplications across nodes (Tensor Parallelism), minimizing wireless chatter and preventing central radio saturation.
+
+Host-Relayed Activations: llama.cpp RPC servers do not send tensors to each other. When consecutive layers sit on two Workers, the activations return to the Host and go out again, so every boundary between wireless Workers costs two wireless transfers. Direct Worker-to-Worker transfer would need a runtime that executes only its own layers.
 
 Quantization-First Partitioning: Models are quantized (e.g., 4-bit/8-bit Q4_K_M or AWQ) prior to distribution to shrink activation payloads and fit cleanly within Category 1 and Category 2 memory boundaries.
 
@@ -301,7 +311,7 @@ dmp/
 │   ├── dmp-core/                 # Shared types, LLT solver, memory tier classifier
 │   ├── dmp-probe/                # Cross-platform RAM/VRAM/Wi-Fi telemetry collector
 │   ├── dmp-discovery/            # BLE/Wi-Fi mesh handshake & WLC SNMP/REST poller
-│   ├── dmp-transport/            # QUIC/TCP framing, P2P pipeline relay, activation compression
+│   ├── dmp-transport/            # UDP control plane, tensor proxy to the local runtime
 │   └── dmp-adapter/              # Process supervisor & RPC bridge for llama.cpp / vLLM
 ├── bin/
 │   ├── dmp-host/                 # CLI & daemon entry point for Role H
