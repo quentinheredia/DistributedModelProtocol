@@ -78,7 +78,7 @@ On B:
 target\release\dmp-worker.exe join --worker-id B --rpc-server LLAMA\ggml-rpc-server.exe
 ```
 
-If B says that `ggml-rpc-server` offers several devices, add `--rpc-device` with the name of the faster card. If it says that its memory bandwidth is not known, look it up for the card or RAM and add `--memory-bandwidth-mbps`, for example `256000` for 256 GB/s.
+If B says that `ggml-rpc-server` offers several devices, add `--rpc-device` with the name of the faster card. If it says that its memory bandwidth is not known, look it up for the card or RAM and add `--memory-bandwidth-mbps`, for example `256000` for 256 GB/s. Do not skip this: without it, B may get no layers at all in stage 4.
 
 **Pass:** B connects to `A_IP`, not to another address, within 10 seconds and without `--host`. If it finds nothing, retry with `--host A_IP:9000`; if that works, the network blocks mDNS, so record it and continue that way.
 

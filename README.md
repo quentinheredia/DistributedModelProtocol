@@ -47,7 +47,7 @@ A worker runs layers on one device. If `ggml-rpc-server` offers several, such as
 On Windows:
 
 * A worker offers the graphics card's memory if `ggml-rpc-server` uses the card, and system RAM if it is a CPU build. The host fills GPU memory first, so next to a Mac, a CPU worker gets layers only once the Mac is full.
-* DMP knows the memory bandwidth of common desktop NVIDIA cards only. For other hardware, the worker asks you to set `--memory-bandwidth-mbps`; without it, it gets few layers.
+* DMP knows the memory bandwidth of common desktop NVIDIA cards only. For other hardware, the worker asks you to set `--memory-bandwidth-mbps`. Without it, the worker may get no layers at all next to one whose bandwidth is known.
 * When Windows Firewall asks, allow `dmp-worker` on private networks.
 
 To run a model across the workers, give the host a GGUF file and a `llama-server` built the same way, from the same llama.cpp version:
