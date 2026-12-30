@@ -7,6 +7,7 @@ publish.workspace = true
 [lints]
 workspace = true
 
-# Goal: Package WLC and mesh discovery implementations.
-# Required dependencies: tokio, serde, thiserror, QUIC/TCP networking,
-# and platform BLE or Wi-Fi APIs.
+[dependencies]
+mdns-sd = "0.23.1"
+thiserror = "2.0.27"
+tokio = { version = "1.55.1", features = ["time"] }

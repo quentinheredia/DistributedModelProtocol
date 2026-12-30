@@ -1,3 +1,13 @@
-//! Goal: Define transport-specific strongly typed errors.
-//! Required errors: timeout, dropped peer, framing failure, connection failure,
-//! compression failure, and invalid tensor payload.
+use std::{io, net::SocketAddr};
+
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum TransportError {
+    #[error("control socket failed: {0}")]
+    Socket(#[from] io::Error),
+    #[error("no word from host {0} within the timeout")]
+    HostLost(SocketAddr),
+    #[error("control message is {0} bytes, which is too large for one datagram")]
+    MessageTooLarge(usize),
+}

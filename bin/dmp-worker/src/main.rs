@@ -1,18 +1,29 @@
-//! Role W command line. It can describe this machine; joining a Host is still to come.
+//! Role W command line. It can describe this machine and join a Host;
+//! running its assigned layers is still to come.
 
 use std::{
-    net::{Ipv4Addr, SocketAddr, UdpSocket},
-    time::{SystemTime, UNIX_EPOCH},
+    io,
+    net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket},
+    pin::pin,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
-use dmp_core::proto::{NodeRole, WorkerHandshake};
-use dmp_probe::{collect_device_telemetry, collect_memory_tiers, collect_network_telemetry};
+use dmp_core::proto::{NetworkTelemetry, NodeRole, WorkerHandshake};
+use dmp_discovery::mesh::find_host;
+use dmp_probe::{
+    ProbeError, collect_device_telemetry, collect_link_telemetry, collect_memory_tiers,
+    collect_network_telemetry,
+};
+use dmp_transport::control::{ControlTimings, WorkerEvent, WorkerLink};
+use tokio::{signal, time::sleep};
+
+const DISCOVERY_PATIENCE: Duration = Duration::from_secs(5);
+const RETRY_DELAY: Duration = Duration::from_secs(2);
 
 /// A documentation-only address (RFC 5737), used to ask the OS for its default route.
-const ANY_REMOTE: SocketAddr =
-    SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)), 9);
+const ANY_REMOTE: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)), 9);
 
 #[derive(Parser)]
 #[command(version, about = "DMP worker (Role W)")]
@@ -25,56 +36,169 @@ struct Cli {
 enum Command {
     /// Measure this machine and print its WorkerHandshake as JSON
     Probe(ProbeArgs),
+    /// Join a host and stay registered until interrupted
+    Join(JoinArgs),
 }
 
 #[derive(Args)]
-struct ProbeArgs {
+struct NodeArgs {
     /// Unique name for this node, for example ID-02
     #[arg(long)]
     worker_id: String,
-    /// Host address (IP:port) to measure the link to; defaults to the default route
-    #[arg(long)]
-    host: Option<SocketAddr>,
     #[arg(long, default_value_t = 9000)]
     control_port: u16,
     #[arg(long, default_value_t = 9001)]
     tensor_port: u16,
 }
 
+#[derive(Args)]
+struct ProbeArgs {
+    #[command(flatten)]
+    node: NodeArgs,
+    /// Host address (IP:port) to measure the link to; defaults to the default route
+    #[arg(long)]
+    host: Option<SocketAddr>,
+}
+
+#[derive(Args)]
+struct JoinArgs {
+    #[command(flatten)]
+    node: NodeArgs,
+    /// Host address (IP:port); found automatically when omitted
+    #[arg(long)]
+    host: Option<SocketAddr>,
+    /// Name of the cluster to look for
+    #[arg(long, default_value = "dmp")]
+    cluster: String,
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     match Cli::parse().command {
         Command::Probe(args) => probe(args).await,
+        Command::Join(args) => join(args).await,
     }
 }
 
 async fn probe(args: ProbeArgs) -> Result<()> {
-    let (memory_tiers, network, device) = tokio::try_join!(
-        collect_memory_tiers(),
-        collect_network_telemetry(args.host),
-        collect_device_telemetry(),
-    )?;
-    let mut endpoint = local_address(args.host.unwrap_or(ANY_REMOTE))?;
-    endpoint.set_port(args.control_port);
-    let control_endpoint = endpoint.to_string();
-    endpoint.set_port(args.tensor_port);
-
-    let handshake = WorkerHandshake {
-        worker_id: args.worker_id,
-        role: NodeRole::Worker.into(),
-        control_endpoint,
-        tensor_endpoint: endpoint.to_string(),
-        memory_tiers,
-        network: Some(network),
-        device: Some(device),
-        timestamp_unix_ms: SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64,
-    };
+    let local = local_address(args.host.unwrap_or(ANY_REMOTE))?;
+    let network = collect_network_telemetry(args.host);
+    let handshake = describe(&args.node, local, network).await?;
     println!("{}", serde_json::to_string_pretty(&handshake)?);
     Ok(())
 }
 
+/// Measures this machine. `local` is the address that other nodes can reach it on.
+async fn describe(
+    node: &NodeArgs,
+    local: IpAddr,
+    network: impl Future<Output = Result<NetworkTelemetry, ProbeError>>,
+) -> Result<WorkerHandshake> {
+    let (memory_tiers, network, device) =
+        tokio::try_join!(collect_memory_tiers(), network, collect_device_telemetry())?;
+    Ok(WorkerHandshake {
+        worker_id: node.worker_id.clone(),
+        role: NodeRole::Worker.into(),
+        control_endpoint: SocketAddr::new(local, node.control_port).to_string(),
+        tensor_endpoint: SocketAddr::new(local, node.tensor_port).to_string(),
+        memory_tiers,
+        network: Some(network),
+        device: Some(device),
+        timestamp_unix_ms: SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64,
+    })
+}
+
+/// Keeps this machine registered, looking for the Host again whenever it disappears.
+async fn join(args: JoinArgs) -> Result<()> {
+    // One listener for the whole run, so that an interrupt is never missed or split.
+    let mut interrupt = pin!(signal::ctrl_c());
+    for attempt in 0.. {
+        let host = tokio::select! {
+            located = locate_host(&args, attempt) => located,
+            _ = &mut interrupt => return Ok(()),
+        };
+        let outcome = match host {
+            Ok(host) => stay_joined(&args.node, host, interrupt.as_mut()).await,
+            Err(error) => Err(error),
+        };
+        match outcome {
+            Ok(()) => return Ok(()),
+            Err(error) => eprintln!("{error:#}; trying again"),
+        }
+        tokio::select! {
+            () = sleep(RETRY_DELAY) => {}
+            _ = &mut interrupt => return Ok(()),
+        }
+    }
+    Ok(())
+}
+
+async fn locate_host(args: &JoinArgs, attempt: usize) -> Result<SocketAddr> {
+    if let Some(host) = args.host {
+        return Ok(host);
+    }
+    let addresses = find_host(&args.cluster, DISCOVERY_PATIENCE).await?;
+    // Some addresses may be unreachable from here, so each attempt tries the next one.
+    Ok(addresses[attempt % addresses.len()])
+}
+
+/// Returns `Ok` when interrupted by the user and an error when the Host is lost.
+async fn stay_joined(
+    node: &NodeArgs,
+    host: SocketAddr,
+    interrupt: impl Future<Output = io::Result<()>>,
+) -> Result<()> {
+    let local = local_address(host)?;
+    let socket = tokio::net::UdpSocket::bind((local, node.control_port))
+        .await
+        .with_context(|| format!("listening on {local}:{}", node.control_port))?;
+    let mut latest = describe(node, local, collect_link_telemetry(Some(host.ip()))).await?;
+    eprintln!("contacting host {host}");
+
+    let link = WorkerLink::new(socket, host, ControlTimings::default());
+    let heartbeats = link.run(
+        async || {
+            match describe(node, local, collect_link_telemetry(Some(host.ip()))).await {
+                Ok(fresh) => latest = fresh,
+                Err(error) => eprintln!("using earlier telemetry: {error:#}"),
+            }
+            latest.clone()
+        },
+        |event| report(&node.worker_id, event),
+    );
+    tokio::select! {
+        result = heartbeats => Ok(result?),
+        _ = interrupt => Ok(link.leave(node.worker_id.clone()).await?),
+    }
+}
+
+fn report(worker_id: &str, event: WorkerEvent) {
+    match event {
+        WorkerEvent::Connected => eprintln!("connected"),
+        WorkerEvent::TableChanged(None) => {
+            eprintln!("waiting: the cluster cannot hold the model yet");
+        }
+        WorkerEvent::TableChanged(Some(table)) => {
+            let version = table.llt_version;
+            let mut assigned = table
+                .pipeline
+                .iter()
+                .filter(|assignment| assignment.worker_id == worker_id)
+                .peekable();
+            if assigned.peek().is_none() {
+                eprintln!("table {version}: no layers assigned");
+            }
+            for block in assigned {
+                let (start, end) = (block.start_layer, block.end_layer);
+                let tier = block.target_tier().as_str_name();
+                eprintln!("table {version}: layers {start}-{end} in {tier}");
+            }
+        }
+    }
+}
+
 /// Finds which local address reaches `remote`. Connecting UDP sends no packets.
-fn local_address(remote: SocketAddr) -> Result<SocketAddr> {
+fn local_address(remote: SocketAddr) -> Result<IpAddr> {
     let unspecified = if remote.is_ipv4() {
         "0.0.0.0:0"
     } else {
@@ -82,5 +206,5 @@ fn local_address(remote: SocketAddr) -> Result<SocketAddr> {
     };
     let socket = UdpSocket::bind(unspecified)?;
     socket.connect(remote).context("no network route")?;
-    Ok(socket.local_addr()?)
+    Ok(socket.local_addr()?.ip())
 }

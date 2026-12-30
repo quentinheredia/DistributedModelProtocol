@@ -19,14 +19,19 @@ pub(crate) struct WifiLink {
 pub async fn collect_network_telemetry(
     host_addr: Option<SocketAddr>,
 ) -> Result<NetworkTelemetry, ProbeError> {
-    ensure_supported()?;
     let host = host_addr.map(|addr| addr.ip());
-    let interface = outgoing_interface(host).await?;
-    let mut telemetry = describe_link(&interface).await?;
+    let mut telemetry = collect_link_telemetry(host).await?;
     if let Some(host) = host {
         telemetry.rtt_microseconds = measure_rtt(host).await?;
     }
     Ok(telemetry)
+}
+
+/// Describes the link towards `host` without sending anything over it.
+pub async fn collect_link_telemetry(host: Option<IpAddr>) -> Result<NetworkTelemetry, ProbeError> {
+    ensure_supported()?;
+    let interface = outgoing_interface(host).await?;
+    describe_link(&interface).await
 }
 
 async fn outgoing_interface(host: Option<IpAddr>) -> Result<String, ProbeError> {

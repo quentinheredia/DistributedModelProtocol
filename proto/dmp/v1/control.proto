@@ -1,0 +1,31 @@
+// Control-plane messages, one per UDP datagram.
+syntax = "proto3";
+
+package dmp.v1;
+
+import "dmp/v1/telemetry.proto";
+
+message ControlMessage {
+  oneof body {
+    Heartbeat heartbeat = 1;
+    HeartbeatAck heartbeat_ack = 2;
+    Leave leave = 3;
+  }
+}
+
+// Worker to Host. The first one registers the Worker; the rest keep it alive.
+message Heartbeat {
+  uint64 sequence = 1;            // Starts at 1
+  WorkerHandshake worker = 2;
+}
+
+// Host to Worker, in reply to a heartbeat or as soon as the table changes.
+message HeartbeatAck {
+  uint64 sequence = 1;            // Heartbeat being answered, or 0 if unprompted
+  LayerLocationTable table = 2;   // Absent while the cluster cannot hold the model
+}
+
+// Worker to Host on a clean shutdown.
+message Leave {
+  string worker_id = 1;
+}

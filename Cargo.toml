@@ -9,6 +9,9 @@ publish = false
 
 [workspace.dependencies]
 dmp-core = { path = "crates/dmp-core" }
+dmp-discovery = { path = "crates/dmp-discovery" }
+dmp-probe = { path = "crates/dmp-probe" }
+dmp-transport = { path = "crates/dmp-transport" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"
