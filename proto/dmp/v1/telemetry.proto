@@ -66,7 +66,7 @@ message LayerAssignment {
   uint32 start_layer = 2;          // Inclusive (e.g., 1)
   uint32 end_layer = 3;            // Inclusive (e.g., 4)
   MemoryCategory target_tier = 4;  // Which memory tier on the worker must hold weights
-  string next_hop_endpoint = 5;    // Tensor ingress of the next Worker in the pipeline
+  string next_hop_endpoint = 5;    // Next Worker in the pipeline; empty = Host. Unused by llama.cpp
 }
 
 message LayerLocationTable {

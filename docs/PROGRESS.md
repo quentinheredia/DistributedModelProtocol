@@ -38,7 +38,8 @@
 - [ ] **Enterprise Discovery (`dmp-discovery::wlc`):** Implement SNMPv3 / REST API poller for WLC client-to-AP association mapping (Use Case 1).
 - [ ] **Mesh Discovery (`dmp-discovery::mesh`; mDNS on the local network done, BLE and Wi-Fi Direct pending):** Implement BLE beacon advertisement + automatic upgrade to 5/6GHz Wi-Fi Direct / local WLAN sockets (Use Case 2)[cite: 1].
 - [x] **Control Plane (`dmp-transport::control`; unauthenticated):** Lightweight UDP heartbeat & gossip listener (`5s` interval) to handle mobile background sleep states without holding idle TCP sockets open.
-- [ ] **Pipeline Relay (`dmp-transport::relay`):** Direct Worker-to-Worker (`W1 -> W2`) QUIC/TCP forwarding proxy with optional `FP8`/`INT8` tensor activation quantization.
+- [x] **Tensor Proxy (`dmp-transport::relay`):** Forward the Host's llama.cpp RPC connections to a loopback-only `rpc-server` on each Worker.
+- [ ] **Direct Worker-to-Worker Relay (deferred):** `W1 -> W2` forwarding with optional `FP8`/`INT8` activation quantization. llama.cpp RPC servers cannot do this, so it needs another runtime.
 
 ### Phase 4: Inference Backend Adapters (`0%` Complete)
 - [ ] **`llama.cpp` RPC Wrapper:** Auto-spawn `rpc-server` on Workers, bind to loopback, and pass dynamically generated `--rpc` and `--tensor-split` flags to `llama-cli` / `llama-server` on Host.
