@@ -45,10 +45,12 @@ Each worker starts llama.cpp's RPC server, and stops it again when it leaves. Th
 To run a model across the workers, give the host a GGUF file and a `llama-server` built the same way, from the same llama.cpp version:
 
 ```bash
-cargo run -p dmp-host -- serve --layers 24 --layer-mib 44 --model model.gguf --llama-server /path/to/llama-server -- --port 8080
+cargo run -p dmp-host -- serve --model model.gguf --llama-server /path/to/llama-server -- --port 8080
 ```
 
-`--layers` must match the model, or llama.cpp will place layers differently from the table. Options after `--` go to `llama-server`. When a worker joins or leaves, `llama-server` is restarted with the new layer table, and requests in progress are lost. Without `--model`, the host prints the llama.cpp options for each table instead.
+The layer count and size are read from the file. For a model split into several GGUF files, give `--layers` and `--layer-mib` as well; the count must match the model, or llama.cpp will place layers differently from the table. Options after `--` go to `llama-server`. When a worker joins or leaves, `llama-server` is restarted with the new layer table, and requests in progress are lost. Without `--model`, the host prints the llama.cpp options for each table instead.
+
+Everything so far has been tested on one Mac only. [docs/TWO_MACHINE_TEST.md](docs/TWO_MACHINE_TEST.md) is the plan for the first test across Wi-Fi.
 
 > **Security:** nothing is encrypted or authenticated. Anyone on the network can join the control plane. Tensor connections are accepted only from the Host's IP address, which a determined attacker can fake. Use trusted networks only.
 
