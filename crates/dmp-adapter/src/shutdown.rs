@@ -17,7 +17,22 @@ pub async fn shutdown_signal() -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(not(unix))]
+/// Closing the console window counts too. Windows then allows a few seconds to exit.
+#[cfg(windows)]
 pub async fn shutdown_signal() -> io::Result<()> {
-    tokio::signal::ctrl_c().await
+    use tokio::signal::windows::{ctrl_break, ctrl_c, ctrl_close, ctrl_logoff, ctrl_shutdown};
+
+    let mut interrupt = ctrl_c()?;
+    let mut interrupt_group = ctrl_break()?;
+    let mut close = ctrl_close()?;
+    let mut logoff = ctrl_logoff()?;
+    let mut shutdown = ctrl_shutdown()?;
+    tokio::select! {
+        _ = interrupt.recv() => {}
+        _ = interrupt_group.recv() => {}
+        _ = close.recv() => {}
+        _ = logoff.recv() => {}
+        _ = shutdown.recv() => {}
+    }
+    Ok(())
 }

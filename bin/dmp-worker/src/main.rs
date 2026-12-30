@@ -12,11 +12,11 @@ use std::{
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
 use dmp_adapter::{llama::RpcServer, shutdown_signal};
-use dmp_core::proto::{NetworkTelemetry, NodeRole, WorkerHandshake};
+use dmp_core::proto::{MemoryCategory, NetworkTelemetry, NodeRole, WorkerHandshake};
 use dmp_discovery::mesh::find_host;
 use dmp_probe::{
-    ProbeError, collect_device_telemetry, collect_link_telemetry, collect_memory_tiers,
-    collect_network_telemetry,
+    ComputeDevice, ProbeError, collect_device_telemetry, collect_link_telemetry,
+    collect_memory_tiers, collect_network_telemetry,
 };
 use dmp_transport::{
     control::{ControlTimings, WorkerEvent, WorkerLink},
@@ -55,6 +55,10 @@ struct NodeArgs {
     control_port: u16,
     #[arg(long, default_value_t = 9001)]
     tensor_port: u16,
+    /// Bandwidth in MB/s of the memory that holds the layers, for hardware that DMP does
+    /// not know. The host gives few layers to a worker without one.
+    #[arg(long)]
+    memory_bandwidth_mbps: Option<u32>,
 }
 
 #[derive(Args)]
@@ -76,8 +80,11 @@ struct JoinArgs {
     /// The llama.cpp rpc-server program to run on this machine
     #[arg(long, default_value = "ggml-rpc-server")]
     rpc_server: PathBuf,
+    /// The device rpc-server should use, for example CUDA0; needed only if it has several
+    #[arg(long)]
+    rpc_device: Option<String>,
     /// Use an rpc-server that is already running on this port of 127.0.0.1 instead
-    #[arg(long, conflicts_with = "rpc_server")]
+    #[arg(long, conflicts_with_all = ["rpc_server", "rpc_device"])]
     rpc_port: Option<u16>,
     /// Name of the cluster to look for
     #[arg(long, default_value = "dmp")]
@@ -95,7 +102,7 @@ async fn main() -> Result<()> {
 async fn probe(args: ProbeArgs) -> Result<()> {
     let local = local_address(args.host.unwrap_or(ANY_REMOTE))?;
     let network = collect_network_telemetry(args.host);
-    let handshake = describe(&args.node, local, network).await?;
+    let handshake = describe(&args.node, local, &ComputeDevice::Any, network).await?;
     println!("{}", serde_json::to_string_pretty(&handshake)?);
     Ok(())
 }
@@ -104,10 +111,21 @@ async fn probe(args: ProbeArgs) -> Result<()> {
 async fn describe(
     node: &NodeArgs,
     local: IpAddr,
+    device: &ComputeDevice,
     network: impl Future<Output = Result<NetworkTelemetry, ProbeError>>,
 ) -> Result<WorkerHandshake> {
-    let (memory_tiers, network, device) =
-        tokio::try_join!(collect_memory_tiers(), network, collect_device_telemetry())?;
+    let (mut memory_tiers, network, device) = tokio::try_join!(
+        collect_memory_tiers(device),
+        network,
+        collect_device_telemetry()
+    )?;
+    if let Some(bandwidth) = node.memory_bandwidth_mbps {
+        for tier in &mut memory_tiers {
+            if tier.category() != MemoryCategory::Cat3NvmeSwap {
+                tier.bandwidth_mbps = bandwidth;
+            }
+        }
+    }
     Ok(WorkerHandshake {
         worker_id: node.worker_id.clone(),
         role: NodeRole::Worker.into(),
@@ -161,9 +179,11 @@ impl Runtime {
         if let Some(port) = args.rpc_port {
             return Ok(Self::External((Ipv4Addr::LOCALHOST, port).into()));
         }
-        let server = RpcServer::start(&args.rpc_server).await.context(
-            "llama.cpp's rpc-server is needed: build it with -DGGML_RPC=ON and pass --rpc-server",
-        )?;
+        let server = RpcServer::start(&args.rpc_server, args.rpc_device.as_deref())
+            .await
+            .context(
+                "llama.cpp's rpc-server is needed: use a build with RPC and pass --rpc-server",
+            )?;
         Ok(Self::Managed(Box::new(server)))
     }
 
@@ -171,6 +191,23 @@ impl Runtime {
         match self {
             Self::Managed(server) => server.address(),
             Self::External(address) => *address,
+        }
+    }
+
+    /// The device that layers will run on, as far as the server told us.
+    fn device(&self) -> ComputeDevice {
+        let device = match self {
+            Self::Managed(server) => server.device(),
+            Self::External(_) => None,
+        };
+        match device {
+            None => ComputeDevice::Any,
+            Some(device) if device.is_cpu() => ComputeDevice::Cpu,
+            Some(device) => ComputeDevice::Gpu {
+                label: device.description.clone(),
+                total_bytes: device.total_bytes,
+                available_bytes: device.free_bytes,
+            },
         }
     }
 
@@ -208,13 +245,16 @@ async fn stay_joined(
         .with_context(|| format!("listening on {local}:{}", node.tensor_port))?;
     // A fresh runtime for each Host also frees whatever the previous one had loaded.
     let mut runtime = Runtime::start(args).await?;
-    let mut latest = describe(node, local, collect_link_telemetry(Some(host.ip()))).await?;
+    let device = runtime.device();
+    let link_to_host = || collect_link_telemetry(Some(host.ip()));
+    let mut latest = describe(node, local, &device, link_to_host()).await?;
+    warn_about_unknown_bandwidth(&latest);
     eprintln!("contacting host {host}");
 
     let link = WorkerLink::new(socket, host, ControlTimings::default());
     let heartbeats = link.run(
         async || {
-            match describe(node, local, collect_link_telemetry(Some(host.ip()))).await {
+            match describe(node, local, &device, link_to_host()).await {
                 Ok(fresh) => latest = fresh,
                 Err(error) => eprintln!("using earlier telemetry: {error:#}"),
             }
@@ -233,6 +273,19 @@ async fn stay_joined(
             Err(error)
         }
         _ = interrupt => Ok(link.leave(node.worker_id.clone()).await?),
+    }
+}
+
+fn warn_about_unknown_bandwidth(handshake: &WorkerHandshake) {
+    // Tiers are listed fastest first, so this is the memory that is filled first.
+    if let Some(tier) = handshake.memory_tiers.first()
+        && tier.bandwidth_mbps == 0
+    {
+        eprintln!(
+            "the memory bandwidth of {:?} is not known, so the host may give this machine few \
+             layers; set it with --memory-bandwidth-mbps",
+            tier.hardware_label
+        );
     }
 }
 

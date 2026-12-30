@@ -1,6 +1,6 @@
 # Distributed Model Protocol (DMP)
 
-> **Status:** Draft specification (`v0.1.0`). The wire schema and layer solver (`dmp-core`) work, `dmp-worker probe` measures the local machine (macOS only), and `dmp-host plan` runs the solver offline. `dmp-host serve` and `dmp-worker join` find each other on the local network and keep the layer table current as workers come and go. With `--model`, the host runs llama.cpp across the workers according to that table. BLE and WLC discovery and the vLLM backend are not implemented yet.  
+> **Status:** Draft specification (`v0.1.0`). The wire schema and layer solver (`dmp-core`) work, `dmp-worker probe` measures the local machine (macOS and Windows), and `dmp-host plan` runs the solver offline. `dmp-host serve` and `dmp-worker join` find each other on the local network and keep the layer table current as workers come and go. With `--model`, the host runs llama.cpp across the workers according to that table. BLE and WLC discovery and the vLLM backend are not implemented yet.  
 > **Core Runtime:** Rust (`tokio`, `prost`, `sysinfo`)  
 > **Execution Backends:** `llama.cpp` RPC / `vLLM` / `llm-d`  
 
@@ -24,14 +24,14 @@ Plan how a 60-layer model would be split across a desktop GPU and a phone:
 cargo run -p dmp-host -- plan --layers 60 --layer-mib 230 examples/desktop_rtx4070.json example_payload.json
 ```
 
-On macOS, measure this machine and plan with the real numbers:
+On macOS or Windows, measure this machine and plan with the real numbers:
 
 ```bash
 cargo run -p dmp-worker -- probe --worker-id ID-02 > target/this-mac.json
 cargo run -p dmp-host -- plan --layers 60 --layer-mib 230 target/this-mac.json example_payload.json
 ```
 
-Run a live control plane. Start the host on one machine, then join from others on the same network (workers are macOS only for now):
+Run a live control plane. Start the host on one machine, then join from others on the same network (workers run on macOS and Windows for now):
 
 ```bash
 cargo run -p dmp-host -- serve --layers 60 --layer-mib 230
@@ -40,7 +40,15 @@ cargo run -p dmp-worker -- join --worker-id ID-02
 
 To try both on one machine, give the worker another port with `--control-port 9010`. If mDNS is blocked, pass `--host IP:9000` to the worker.
 
-Each worker starts llama.cpp's RPC server, and stops it again when it leaves. The Homebrew build of llama.cpp does not include RPC, so build it yourself with `-DGGML_RPC=ON`. If `ggml-rpc-server` is not on your `PATH`, pass `--rpc-server /path/to/ggml-rpc-server`.
+Each worker starts llama.cpp's RPC server, and stops it again when it leaves. The Homebrew build of llama.cpp does not include RPC. The [release files](https://github.com/ggml-org/llama.cpp/releases) are built with it, or build it yourself with `-DGGML_RPC=ON`. If `ggml-rpc-server` is not on your `PATH`, pass `--rpc-server /path/to/ggml-rpc-server`.
+
+A worker runs layers on one device. If `ggml-rpc-server` offers several, such as two GPUs, choose one with `--rpc-device CUDA0`.
+
+On Windows:
+
+* A worker offers the graphics card's memory if `ggml-rpc-server` uses the card, and system RAM if it is a CPU build. The host fills GPU memory first, so next to a Mac, a CPU worker gets layers only once the Mac is full.
+* DMP knows the memory bandwidth of common desktop NVIDIA cards only. For other hardware, the worker asks you to set `--memory-bandwidth-mbps`. Without it, the worker may get no layers at all next to one whose bandwidth is known.
+* When Windows Firewall asks, allow `dmp-worker` on private networks.
 
 To run a model across the workers, give the host a GGUF file and a `llama-server` built the same way, from the same llama.cpp version:
 
@@ -81,7 +89,7 @@ In MiB, compared with what `llama-server` 1.2.0 reported for two workers on one 
 | LFM2.5-8B-A1B Q4_K_M | 4096 | 2364 / 2304 | 3201 / 2871 |
 | | 65536 | 2994 / 2908 | 3831 / 3475 |
 
-Everything so far has been tested on one Mac only. [docs/TWO_MACHINE_TEST.md](docs/TWO_MACHINE_TEST.md) is the plan for the first test across Wi-Fi.
+Layers have only been run on one Mac so far. On Windows, only starting, joining, recovering and stopping are tested, in CI and with a stand-in for `ggml-rpc-server`. [docs/TWO_MACHINE_TEST.md](docs/TWO_MACHINE_TEST.md) is the plan for the first test across Wi-Fi.
 
 > **Security:** nothing is encrypted or authenticated. Anyone on the network can join the control plane. Tensor connections are accepted only from the Host's IP address, which a determined attacker can fake. Use trusted networks only.
 

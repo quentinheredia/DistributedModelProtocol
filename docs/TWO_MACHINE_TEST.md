@@ -21,27 +21,24 @@ The last row is the likely bottleneck. That worker also computes the output laye
 
 ## Setup
 
-**Machines.** Mac A runs the host and one worker. Mac B runs the other worker. Both must be Apple Silicon Macs, since `dmp-worker` supports only macOS. Each needs about 2 GB of free memory.
+**Machines.** Mac A runs the host and one worker. PC B runs Windows and the other worker. A second Mac can take the place of the PC; use the commands for A there. Each needs about 2 GB of free memory, and on the PC that is memory on the graphics card if it has one that llama.cpp supports.
 
 **Network.** Put both on the same Wi-Fi network and band, 5 GHz or better. Avoid guest networks, which often stop devices from reaching each other. Use a network you trust: nothing DMP sends is encrypted or authenticated.
 
-**On both Macs:**
+**On both machines:**
 
-1. Check out the same DMP commit and run `cargo build --release`.
-2. Build the same llama.cpp version with RPC (needs `cmake`):
+1. Install Rust (on Windows, with the Visual Studio C++ build tools that its installer offers), check out the same DMP commit and run `cargo build --release`.
+2. Download the same llama.cpp build from its [releases](https://github.com/ggml-org/llama.cpp/releases) and unpack it into a folder of its own. Both sides must have the same build number:
+   - A: `llama-bNNNNN-bin-macos-arm64.tar.gz`
+   - B with an NVIDIA card: `llama-bNNNNN-bin-win-cuda-…-x64.zip`, and the `cudart-…` file for the same CUDA version, unpacked into the same folder
+   - B with another graphics card: `llama-bNNNNN-bin-win-vulkan-x64.zip`
+   - B without one: `llama-bNNNNN-bin-win-cpu-x64.zip`
+3. Plug in power and keep it awake: `caffeinate -dims` on A, and the power settings on B.
+4. If macOS asks whether the terminal may find devices on the local network, allow it. If Windows Firewall asks about `dmp-worker`, allow it on private networks, and check that the Wi-Fi network is set to private.
 
-   ```bash
-   git clone --depth 1 --branch v1.2.0 https://github.com/ggml-org/llama.cpp
-   cmake -S llama.cpp -B llama.cpp/build -DGGML_RPC=ON -DCMAKE_BUILD_TYPE=Release
-   cmake --build llama.cpp/build -j 6 --target ggml-rpc-server llama-server
-   ```
+A also needs the model file. B does not; its layers arrive over the network.
 
-3. If macOS asks whether the terminal may find devices on the local network, allow it.
-4. Plug in power and keep the Mac awake: `caffeinate -dims`.
-
-Mac A also needs the model file. Mac B does not; its layers arrive over the network.
-
-In the commands below, `A_IP` and `B_IP` are the Wi-Fi addresses (`ipconfig getifaddr en0`), and `LLAMA` is the `llama.cpp/build/bin` folder.
+In the commands below, `A_IP` is the Wi-Fi address of A (`ipconfig getifaddr en0`), and `LLAMA` is the folder with the llama.cpp programs. Commands for B are for PowerShell.
 
 ## Stages
 
@@ -49,25 +46,39 @@ Stop at the first stage that fails, since later ones depend on it.
 
 ### 1. Network baseline
 
-On B, then on A:
+On A, serve a 200 MB file from an empty folder:
 
 ```bash
-nc -l 5001 > /dev/null
-dd if=/dev/zero bs=1m count=200 | nc B_IP 5001
+mkdir -p /tmp/dmp-speed && cd /tmp/dmp-speed && mkfile 200m test.bin && python3 -m http.server 5001
 ```
 
-`dd` prints the speed. Also run `ping -c 50 B_IP` on A, and `dmp-worker probe --worker-id B --host A_IP:9000` on B.
+On B:
+
+```powershell
+curl.exe -o NUL http://A_IP:5001/test.bin
+ping -n 50 A_IP
+target\release\dmp-worker.exe probe --worker-id B --host A_IP:9000
+```
+
+`curl` prints the speed in bytes; multiply by 8 for bits. Stop the server on A afterwards. Also read the output of `probe`: it lists the memory, the graphics card and the network link that DMP sees. Windows may hide the Wi-Fi generation unless location access is on; the speed is shown either way.
 
 **Record:** throughput, average and worst ping, Wi-Fi generation and link rate. **Pass:** B reaches A, with no lost pings.
 
 ### 2. Discovery and control plane
 
+On A:
+
 ```bash
-# A
 target/release/dmp-host serve --model model.gguf --llama-server LLAMA/llama-server -- --port 8080
-# B
-target/release/dmp-worker join --worker-id B --rpc-server LLAMA/ggml-rpc-server
 ```
+
+On B:
+
+```powershell
+target\release\dmp-worker.exe join --worker-id B --rpc-server LLAMA\ggml-rpc-server.exe
+```
+
+If B says that `ggml-rpc-server` offers several devices, add `--rpc-device` with the name of the faster card. If it says that its memory bandwidth is not known, look it up for the card or RAM and add `--memory-bandwidth-mbps`, for example `256000` for 256 GB/s. Do not skip this: without it, B may get no layers at all in stage 4.
 
 **Pass:** B connects to `A_IP`, not to another address, within 10 seconds and without `--host`. If it finds nothing, retry with `--host A_IP:9000`; if that works, the network blocks mDNS, so record it and continue that way.
 
@@ -92,16 +103,18 @@ On A, in another terminal, with other ports because the host already uses 9000:
 target/release/dmp-worker join --worker-id A --control-port 9010 --tensor-port 9011 --rpc-server LLAMA/ggml-rpc-server
 ```
 
-The solver halves B's share for its wireless hop, so two identical Macs should get about 16 and 8 layers. Repeat the measurement from stage 3.
+The solver shares layers by memory bandwidth and halves B's share for its wireless hop. An M2 Pro (200 GB/s) and a desktop RTX 4070 (504 GB/s) should get about 11 and 13 of 24 layers. Repeat the measurement from stage 3.
+
+If B has no usable graphics card, it gets no layers here as long as the model fits into A's GPU memory, because GPU memory is filled first. Use a model that is too big for A alone, or skip stages 4 and 5.
 
 **Record:** the `--tensor-split` the host prints, load time and tokens/s. **Pass:** both workers print layers that match the split, and the answer is sensible. It may differ slightly from stage 3, because different chips round differently.
 
 ### 5. Where the output layer runs
 
-Stage 4 puts the last layers, and so the output layer, on B. Restart the host with the workers' order reversed, so that A computes the output. Use the same share for each worker as stage 4 printed. For `--tensor-split 16,9`, B's 9 included the output layer, so B now gets 8 and A gets 17:
+Stage 4 puts the last layers, and so the output layer, on B. Restart the host with the workers' order reversed, so that A computes the output. Use the same share for each worker as stage 4 printed. For `--tensor-split 11,14`, B's 14 included the output layer, so B now gets 13 and A gets 12:
 
 ```bash
-target/release/dmp-host serve --model model.gguf --llama-server LLAMA/llama-server -- --port 8080 --device RPC1,RPC0 --tensor-split 8,17
+target/release/dmp-host serve --model model.gguf --llama-server LLAMA/llama-server -- --port 8080 --device RPC1,RPC0 --tensor-split 13,12
 ```
 
 These options apply only while both workers are connected. The workers rejoin by themselves; wait until both are back before measuring.
@@ -110,16 +123,17 @@ These options apply only while both workers are connected. The workers rejoin by
 
 ### 6. Disruption
 
-Restart the host as in stage 2 and wait for both workers. Then, on B:
+Restart the host as in stage 2 and wait for both workers. Then, on B, starting the worker again where needed:
 
 | Action | Expected |
 |---|---|
 | Turn Wi-Fi off for 5 seconds | B stays in the table. A request in progress may fail. |
 | Turn Wi-Fi off for 30 seconds | After about 16 seconds the host drops B and continues on A. B rejoins once Wi-Fi is back. |
 | Press Ctrl-C in the worker | The host drops B at once. |
-| Close the lid for a minute | As with 30 seconds without Wi-Fi. |
+| Close the terminal window of the worker | The host drops B at once, and no `ggml-rpc-server` is left in Task Manager. |
+| Put B to sleep for a minute | As with 30 seconds without Wi-Fi. |
 
-**Record:** time until a new request succeeds. **Pass:** the cluster answers again each time without anyone restarting anything.
+**Record:** time until a new request succeeds. **Pass:** the cluster answers again each time without anyone restarting the host.
 
 ### 7. Bandwidth comparison (optional)
 
@@ -137,7 +151,7 @@ Repeat stages 1 and 4 with A on Ethernet, or with both on another band. If token
 | 6 | – | – | – | – | | |
 | 7 | | | | | | |
 
-Keep the output of the host and both workers, for example by adding `2>&1 | tee host.log`, along with the DMP commit, both Mac models and their macOS versions.
+Keep the output of the host and both workers, for example by adding `2>&1 | tee host.log`, along with the DMP commit, the llama.cpp build, and the hardware and OS version of both machines. In PowerShell, use `2>&1 | Tee-Object worker.log`.
 
 ## What the results decide
 

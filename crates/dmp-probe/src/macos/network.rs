@@ -1,35 +1,13 @@
-use std::net::{IpAddr, SocketAddr};
+use std::net::IpAddr;
 
 use dmp_core::proto::{NetworkTelemetry, WifiGeneration};
 
-use crate::{ProbeError, command, ensure_supported, macos};
+use super::{command, frameworks};
+use crate::ProbeError;
 
 const LOOPBACK: &str = "lo0";
 
-pub(crate) struct WifiLink {
-    pub(crate) generation: WifiGeneration,
-    pub(crate) rate_mbps: u32,
-    pub(crate) bssid: String,
-}
-
-/// Measures the link that carries traffic to `host_addr`, or the default route if absent.
-///
-/// `rtt_microseconds` is 0 when no host is given. A Wi-Fi link counts as one hop, since
-/// a node cannot see mesh relays behind its access point.
-pub async fn collect_network_telemetry(
-    host_addr: Option<SocketAddr>,
-) -> Result<NetworkTelemetry, ProbeError> {
-    let host = host_addr.map(|addr| addr.ip());
-    let mut telemetry = collect_link_telemetry(host).await?;
-    if let Some(host) = host {
-        telemetry.rtt_microseconds = measure_rtt(host).await?;
-    }
-    Ok(telemetry)
-}
-
-/// Describes the link towards `host` without sending anything over it.
-pub async fn collect_link_telemetry(host: Option<IpAddr>) -> Result<NetworkTelemetry, ProbeError> {
-    ensure_supported()?;
+pub(crate) async fn link_telemetry(host: Option<IpAddr>) -> Result<NetworkTelemetry, ProbeError> {
     let interface = outgoing_interface(host).await?;
     describe_link(&interface).await
 }
@@ -49,7 +27,7 @@ async fn outgoing_interface(host: Option<IpAddr>) -> Result<String, ProbeError> 
 }
 
 async fn describe_link(interface: &str) -> Result<NetworkTelemetry, ProbeError> {
-    if let Some(wifi) = macos::wifi_link(interface) {
+    if let Some(wifi) = frameworks::wifi_link(interface) {
         return Ok(NetworkTelemetry {
             link_type: wifi.generation.into(),
             phy_rate_mbps: wifi.rate_mbps,
@@ -73,7 +51,7 @@ async fn describe_link(interface: &str) -> Result<NetworkTelemetry, ProbeError> 
     })
 }
 
-async fn measure_rtt(host: IpAddr) -> Result<u32, ProbeError> {
+pub(crate) async fn measure_rtt(host: IpAddr) -> Result<u32, ProbeError> {
     let program = match host {
         IpAddr::V4(_) => "/sbin/ping",
         IpAddr::V6(_) => "/sbin/ping6",

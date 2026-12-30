@@ -107,12 +107,13 @@ impl LlamaServer {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use dmp_core::proto::LayerAssignment;
     use tokio::sync::mpsc;
 
     use super::*;
+    use crate::llama::fake_program;
 
     /// Generous, so that a busy CI machine does not cause false failures.
     const TEST_TIMEOUT: Duration = Duration::from_secs(10);
@@ -125,7 +126,7 @@ mod tests {
     impl Harness {
         fn start(script: &str) -> Self {
             let server = LlamaServer {
-                program: format!("{}/tests/{script}", env!("CARGO_MANIFEST_DIR")).into(),
+                program: fake_program(script),
                 model: "model.gguf".into(),
                 context: ContextOptions::default(),
                 extra_args: Vec::new(),
@@ -170,7 +171,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_new_table_replaces_the_running_server() {
-        let mut harness = Harness::start("fake-server.sh");
+        let mut harness = Harness::start("fake-server");
         harness.publish(1);
         assert!(matches!(
             harness.next().await,
@@ -186,7 +187,7 @@ mod tests {
 
     #[tokio::test]
     async fn tables_in_quick_succession_start_the_server_once() {
-        let mut harness = Harness::start("fake-server.sh");
+        let mut harness = Harness::start("fake-server");
         for version in 1..=3 {
             harness.publish(version);
         }
@@ -198,7 +199,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_server_stops_while_there_is_no_table() {
-        let mut harness = Harness::start("fake-server.sh");
+        let mut harness = Harness::start("fake-server");
         harness.publish(1);
         harness.next().await;
         harness.tables.send(None).unwrap();
@@ -209,7 +210,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_crashed_server_is_started_again() {
-        let mut harness = Harness::start("fake-crash.sh");
+        let mut harness = Harness::start("fake-crash");
         harness.publish(1);
         for _ in 0..2 {
             assert!(matches!(

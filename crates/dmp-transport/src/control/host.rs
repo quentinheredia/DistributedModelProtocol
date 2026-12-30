@@ -11,6 +11,7 @@ use tokio::{net::UdpSocket, time::interval};
 
 use super::{
     codec::{MAX_DATAGRAM, decode, encode},
+    receive,
     registry::{Registry, Rejection},
 };
 use crate::TransportError;
@@ -40,7 +41,7 @@ pub async fn run_host(
     loop {
         let previous_plan = registry.plan().clone();
         tokio::select! {
-            received = socket.recv_from(&mut buffer) => {
+            received = receive(&socket, &mut buffer) => {
                 let (length, sender) = received?;
                 match decode(&buffer[..length]) {
                     Some(Body::Heartbeat(heartbeat)) => {
