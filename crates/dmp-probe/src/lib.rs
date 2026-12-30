@@ -11,7 +11,7 @@ mod network;
 pub use device::collect_device_telemetry;
 pub use error::ProbeError;
 pub use memory::collect_memory_tiers;
-pub use network::collect_network_telemetry;
+pub use network::{collect_link_telemetry, collect_network_telemetry};
 
 #[cfg(target_os = "macos")]
 fn ensure_supported() -> Result<(), ProbeError> {

@@ -36,8 +36,8 @@
 
 ### Phase 3: Discovery & Transport Layer (`0%` Complete)
 - [ ] **Enterprise Discovery (`dmp-discovery::wlc`):** Implement SNMPv3 / REST API poller for WLC client-to-AP association mapping (Use Case 1).
-- [ ] **Mesh Discovery (`dmp-discovery::mesh`):** Implement BLE beacon advertisement + automatic upgrade to 5/6GHz Wi-Fi Direct / local WLAN sockets (Use Case 2)[cite: 1].
-- [ ] **Control Plane (`dmp-transport::control`):** Lightweight UDP heartbeat & gossip listener (`5s` interval) to handle mobile background sleep states without holding idle TCP sockets open.
+- [ ] **Mesh Discovery (`dmp-discovery::mesh`; mDNS on the local network done, BLE and Wi-Fi Direct pending):** Implement BLE beacon advertisement + automatic upgrade to 5/6GHz Wi-Fi Direct / local WLAN sockets (Use Case 2)[cite: 1].
+- [x] **Control Plane (`dmp-transport::control`; unauthenticated):** Lightweight UDP heartbeat & gossip listener (`5s` interval) to handle mobile background sleep states without holding idle TCP sockets open.
 - [ ] **Pipeline Relay (`dmp-transport::relay`):** Direct Worker-to-Worker (`W1 -> W2`) QUIC/TCP forwarding proxy with optional `FP8`/`INT8` tensor activation quantization.
 
 ### Phase 4: Inference Backend Adapters (`0%` Complete)

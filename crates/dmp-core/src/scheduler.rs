@@ -3,7 +3,7 @@ use std::{cmp::Reverse, collections::HashSet};
 use crate::{
     error::DmpError,
     memory::{is_allocatable, layer_capacity},
-    proto::{LayerAssignment, LayerLocationTable, MemoryCategory, WorkerHandshake},
+    proto::{LayerAssignment, LayerLocationTable, MemoryCategory, MemoryTier, WorkerHandshake},
     types::ModelMetadata,
 };
 
@@ -113,29 +113,39 @@ fn validate_config(config: &SolverConfig) -> Result<(), DmpError> {
 fn validate_workers(workers: &[WorkerHandshake]) -> Result<(), DmpError> {
     let mut seen = HashSet::new();
     for worker in workers {
-        let reason = if worker.worker_id.is_empty() {
-            "worker_id is empty"
-        } else if !seen.insert(&worker.worker_id) {
-            "worker_id is used more than once"
-        } else if worker.tensor_endpoint.is_empty() {
-            "tensor_endpoint is empty"
-        } else if worker.network.is_none() {
-            "network telemetry is missing"
-        } else if worker
-            .memory_tiers
-            .iter()
-            .any(|tier| tier.available_bytes > tier.total_bytes)
-        {
-            "a memory tier reports more available than total bytes"
-        } else {
-            continue;
-        };
-        return Err(DmpError::InvalidTelemetry {
-            worker_id: worker.worker_id.clone(),
-            reason: reason.into(),
-        });
+        validate_handshake(worker)?;
+        if !seen.insert(&worker.worker_id) {
+            return Err(invalid_telemetry(
+                worker,
+                "worker_id is used more than once",
+            ));
+        }
     }
     Ok(())
+}
+
+/// Checks that a single handshake is usable by the solver.
+pub fn validate_handshake(worker: &WorkerHandshake) -> Result<(), DmpError> {
+    let overstated = |tier: &MemoryTier| tier.available_bytes > tier.total_bytes;
+    let reason = if worker.worker_id.is_empty() {
+        "worker_id is empty"
+    } else if worker.tensor_endpoint.is_empty() {
+        "tensor_endpoint is empty"
+    } else if worker.network.is_none() {
+        "network telemetry is missing"
+    } else if worker.memory_tiers.iter().any(overstated) {
+        "a memory tier reports more available than total bytes"
+    } else {
+        return Ok(());
+    };
+    Err(invalid_telemetry(worker, reason))
+}
+
+fn invalid_telemetry(worker: &WorkerHandshake, reason: &str) -> DmpError {
+    DmpError::InvalidTelemetry {
+        worker_id: worker.worker_id.clone(),
+        reason: reason.into(),
+    }
 }
 
 /// Returns usable slots in pipeline order, with each worker's slots adjacent so that

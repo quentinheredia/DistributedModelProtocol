@@ -1,3 +1,9 @@
-//! Goal: Define discovery-specific strongly typed errors.
-//! Required errors: WLC authentication/polling failure, unsupported BLE interface,
-//! peer timeout, transport negotiation failure, and endpoint validation failure.
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum DiscoveryError {
+    #[error("mDNS failed: {0}")]
+    Mdns(#[from] mdns_sd::Error),
+    #[error("no host for cluster {0:?} was found on this network")]
+    NotFound(String),
+}

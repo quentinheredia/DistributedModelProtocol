@@ -1,6 +1,6 @@
 # Distributed Model Protocol (DMP)
 
-> **Status:** Draft specification (`v0.1.0`). The wire schema and layer solver (`dmp-core`) work, `dmp-worker probe` measures the local machine (macOS only), and `dmp-host plan` runs the solver offline. Discovery, transport and inference are not implemented yet.  
+> **Status:** Draft specification (`v0.1.0`). The wire schema and layer solver (`dmp-core`) work, `dmp-worker probe` measures the local machine (macOS only), and `dmp-host plan` runs the solver offline. `dmp-host serve` and `dmp-worker join` find each other on the local network and keep the layer table current as workers come and go. BLE and WLC discovery, tensor relay and inference are not implemented yet.  
 > **Core Runtime:** Rust (`tokio`, `prost`, `sysinfo`)  
 > **Execution Backends:** `llama.cpp` RPC / `vLLM` / `llm-d`  
 
@@ -30,6 +30,17 @@ On macOS, measure this machine and plan with the real numbers:
 cargo run -p dmp-worker -- probe --worker-id ID-02 > target/this-mac.json
 cargo run -p dmp-host -- plan --layers 60 --layer-mib 230 target/this-mac.json example_payload.json
 ```
+
+Run a live control plane. Start the host on one machine, then join from others on the same network (workers are macOS only for now):
+
+```bash
+cargo run -p dmp-host -- serve --layers 60 --layer-mib 230
+cargo run -p dmp-worker -- join --worker-id ID-02
+```
+
+To try both on one machine, give the worker another port with `--control-port 9010`. If mDNS is blocked, pass `--host IP:9000` to the worker.
+
+> **Security:** the control plane is not encrypted or authenticated. Anyone on the network can join, so use it on trusted networks only.
 
 ---
 

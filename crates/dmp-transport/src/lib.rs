@@ -1,3 +1,10 @@
-//! Goal: Define the public dmp-transport API.
-//! Required exports: control-plane heartbeat/gossip, tensor relay, framing,
-//! activation compression, and transport errors.
+//! Control-plane heartbeats between Host and Workers. Tensor relay and activation
+//! compression are still to come.
+
+pub mod control;
+mod error;
+
+#[cfg(test)]
+mod tests;
+
+pub use error::TransportError;

@@ -7,5 +7,11 @@ publish.workspace = true
 [lints]
 workspace = true
 
-# Goal: Package control-plane, tensor relay, framing, and compression transport.
-# Required dependencies: tokio, quinn or QUIC support, bytes, thiserror, and serde.
+[dependencies]
+dmp-core.workspace = true
+prost = "0.14.6"
+thiserror = "2.0.27"
+tokio = { version = "1.55.1", features = ["net", "time", "macros", "rt"] }
+
+[dev-dependencies]
+tokio = { version = "1.55.1", features = ["sync", "rt", "macros", "time", "net"] }
