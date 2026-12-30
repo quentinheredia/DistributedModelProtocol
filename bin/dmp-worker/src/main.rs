@@ -1,15 +1,17 @@
 //! Role W command line. It can describe this machine, and join a Host and
-//! pass its tensor traffic to a local llama.cpp `rpc-server`.
+//! compute layers for it with a local llama.cpp `rpc-server`.
 
 use std::{
     io,
     net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket},
+    path::PathBuf,
     pin::pin,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
+use dmp_adapter::{llama::RpcServer, shutdown_signal};
 use dmp_core::proto::{NetworkTelemetry, NodeRole, WorkerHandshake};
 use dmp_discovery::mesh::find_host;
 use dmp_probe::{
@@ -20,7 +22,7 @@ use dmp_transport::{
     control::{ControlTimings, WorkerEvent, WorkerLink},
     relay::{RelayEvent, run_relay},
 };
-use tokio::{net::TcpListener, signal, time::sleep};
+use tokio::{net::TcpListener, time::sleep};
 
 const DISCOVERY_PATIENCE: Duration = Duration::from_secs(5);
 const BYTES_PER_MIB: u64 = 1024 * 1024;
@@ -71,9 +73,12 @@ struct JoinArgs {
     /// Host address (IP:port); found automatically when omitted
     #[arg(long)]
     host: Option<SocketAddr>,
-    /// Port of the llama.cpp rpc-server on this machine; it should listen on 127.0.0.1
-    #[arg(long, default_value_t = 50052)]
-    rpc_port: u16,
+    /// The llama.cpp rpc-server program to run on this machine
+    #[arg(long, default_value = "ggml-rpc-server")]
+    rpc_server: PathBuf,
+    /// Use an rpc-server that is already running on this port of 127.0.0.1 instead
+    #[arg(long, conflicts_with = "rpc_server")]
+    rpc_port: Option<u16>,
     /// Name of the cluster to look for
     #[arg(long, default_value = "dmp")]
     cluster: String,
@@ -118,7 +123,12 @@ async fn describe(
 /// Keeps this machine registered, looking for the Host again whenever it disappears.
 async fn join(args: JoinArgs) -> Result<()> {
     // One listener for the whole run, so that an interrupt is never missed or split.
-    let mut interrupt = pin!(signal::ctrl_c());
+    let mut interrupt = pin!(shutdown_signal());
+    // Fail now, rather than on every attempt, if the runtime cannot work at all.
+    tokio::select! {
+        runtime = Runtime::start(&args) => drop(runtime?),
+        _ = &mut interrupt => return Ok(()),
+    }
     for attempt in 0.. {
         let host = tokio::select! {
             located = locate_host(&args, attempt) => located,
@@ -138,6 +148,39 @@ async fn join(args: JoinArgs) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The local rpc-server: started and watched by us, or managed by the user.
+enum Runtime {
+    Managed(Box<RpcServer>),
+    External(SocketAddr),
+}
+
+impl Runtime {
+    async fn start(args: &JoinArgs) -> Result<Self> {
+        if let Some(port) = args.rpc_port {
+            return Ok(Self::External((Ipv4Addr::LOCALHOST, port).into()));
+        }
+        let server = RpcServer::start(&args.rpc_server).await.context(
+            "llama.cpp's rpc-server is needed: build it with -DGGML_RPC=ON and pass --rpc-server",
+        )?;
+        Ok(Self::Managed(Box::new(server)))
+    }
+
+    fn address(&self) -> SocketAddr {
+        match self {
+            Self::Managed(server) => server.address(),
+            Self::External(address) => *address,
+        }
+    }
+
+    /// Waits until a managed server stops unexpectedly.
+    async fn stopped(&mut self) -> anyhow::Error {
+        match self {
+            Self::Managed(server) => server.stopped().await.into(),
+            Self::External(_) => std::future::pending().await,
+        }
+    }
 }
 
 async fn locate_host(args: &JoinArgs, attempt: usize) -> Result<SocketAddr> {
@@ -163,6 +206,8 @@ async fn stay_joined(
     let tensor_listener = TcpListener::bind((local, node.tensor_port))
         .await
         .with_context(|| format!("listening on {local}:{}", node.tensor_port))?;
+    // A fresh runtime for each Host also frees whatever the previous one had loaded.
+    let mut runtime = Runtime::start(args).await?;
     let mut latest = describe(node, local, collect_link_telemetry(Some(host.ip()))).await?;
     eprintln!("contacting host {host}");
 
@@ -178,11 +223,15 @@ async fn stay_joined(
         |event| report(&node.worker_id, event),
     );
     // Ends together with the heartbeats, so a lost Host's connections are closed too.
-    let runtime = SocketAddr::from((Ipv4Addr::LOCALHOST, args.rpc_port));
-    let relay = run_relay(tensor_listener, host.ip(), runtime, report_relay);
+    let relay = run_relay(tensor_listener, host.ip(), runtime.address(), report_relay);
     tokio::select! {
         result = heartbeats => Ok(result?),
         () = relay => unreachable!("the relay runs until it is dropped"),
+        error = runtime.stopped() => {
+            // The Host can then plan without this machine at once.
+            link.leave(node.worker_id.clone()).await?;
+            Err(error)
+        }
         _ = interrupt => Ok(link.leave(node.worker_id.clone()).await?),
     }
 }

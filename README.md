@@ -1,6 +1,6 @@
 # Distributed Model Protocol (DMP)
 
-> **Status:** Draft specification (`v0.1.0`). The wire schema and layer solver (`dmp-core`) work, `dmp-worker probe` measures the local machine (macOS only), and `dmp-host plan` runs the solver offline. `dmp-host serve` and `dmp-worker join` find each other on the local network and keep the layer table current as workers come and go. Workers also proxy tensor traffic to a local llama.cpp `rpc-server`. Starting llama.cpp automatically, and BLE and WLC discovery, are not implemented yet.  
+> **Status:** Draft specification (`v0.1.0`). The wire schema and layer solver (`dmp-core`) work, `dmp-worker probe` measures the local machine (macOS only), and `dmp-host plan` runs the solver offline. `dmp-host serve` and `dmp-worker join` find each other on the local network and keep the layer table current as workers come and go. With `--model`, the host runs llama.cpp across the workers according to that table. BLE and WLC discovery and the vLLM backend are not implemented yet.  
 > **Core Runtime:** Rust (`tokio`, `prost`, `sysinfo`)  
 > **Execution Backends:** `llama.cpp` RPC / `vLLM` / `llm-d`  
 
@@ -40,13 +40,15 @@ cargo run -p dmp-worker -- join --worker-id ID-02
 
 To try both on one machine, give the worker another port with `--control-port 9010`. If mDNS is blocked, pass `--host IP:9000` to the worker.
 
-To serve tensors, each worker also needs llama.cpp's RPC server running on the same machine. The Homebrew build does not include it, so build llama.cpp with `-DGGML_RPC=ON` and start it on loopback:
+Each worker starts llama.cpp's RPC server, and stops it again when it leaves. The Homebrew build of llama.cpp does not include RPC, so build it yourself with `-DGGML_RPC=ON`. If `ggml-rpc-server` is not on your `PATH`, pass `--rpc-server /path/to/ggml-rpc-server`.
+
+To run a model across the workers, give the host a GGUF file and a `llama-server` built the same way, from the same llama.cpp version:
 
 ```bash
-ggml-rpc-server --host 127.0.0.1 --port 50052
+cargo run -p dmp-host -- serve --layers 24 --layer-mib 44 --model model.gguf --llama-server /path/to/llama-server -- --port 8080
 ```
 
-Then, on the machine running `dmp-host`, point an RPC-enabled llama.cpp at the workers' tensor ports, for example `llama-cli -m model.gguf -ngl 99 --rpc 192.168.1.20:9001,192.168.1.21:9001`.
+`--layers` must match the model, or llama.cpp will place layers differently from the table. Options after `--` go to `llama-server`. When a worker joins or leaves, `llama-server` is restarted with the new layer table, and requests in progress are lost. Without `--model`, the host prints the llama.cpp options for each table instead.
 
 > **Security:** nothing is encrypted or authenticated. Anyone on the network can join the control plane. Tensor connections are accepted only from the Host's IP address, which a determined attacker can fake. Use trusted networks only.
 
@@ -186,6 +188,7 @@ message LayerAssignment {
   uint32 end_layer = 3;            // Inclusive (e.g., 4)
   MemoryCategory target_tier = 4;  // Which memory tier on the worker must hold weights
   string next_hop_endpoint = 5;    // Next Worker in the pipeline; empty = Host. Unused by llama.cpp
+  string tensor_endpoint = 6;      // Where the Host reaches this Worker's tensors
 }
 
 message LayerLocationTable {

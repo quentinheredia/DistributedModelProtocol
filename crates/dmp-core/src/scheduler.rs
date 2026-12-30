@@ -230,6 +230,7 @@ fn build_pipeline(slots: &[Slot]) -> Vec<LayerAssignment> {
                     .find(|later| later.worker.worker_id != *worker_id)
                     .map(|later| later.worker.tensor_endpoint.clone())
                     .unwrap_or_default(),
+                tensor_endpoint: slot.worker.tensor_endpoint.clone(),
             }),
         }
         next_layer = end_layer.saturating_add(1);

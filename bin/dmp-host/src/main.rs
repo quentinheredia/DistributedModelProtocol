@@ -1,16 +1,26 @@
-//! Role H command line: offline planning, and a control plane that workers can join.
-//! Running a model is still to come.
+//! Role H command line: offline planning, and a control plane that workers can join and
+//! that can run a model across them with llama.cpp.
 
-use std::{fs, net::SocketAddr, path::PathBuf};
+use std::{fs, net::SocketAddr, path::PathBuf, time::Duration};
 
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
-use dmp_core::{ModelMetadata, SolverConfig, proto::WorkerHandshake, solve_llt};
+use dmp_adapter::{
+    llama::{LlamaServer, LlamaServerEvent, split_flags},
+    shutdown_signal,
+};
+use dmp_core::{
+    ModelMetadata, SolverConfig,
+    proto::{LayerLocationTable, WorkerHandshake},
+    solve_llt,
+};
 use dmp_discovery::mesh::Advertisement;
 use dmp_transport::control::{ControlTimings, HostEvent, Registry, run_host};
-use tokio::{net::UdpSocket, signal};
+use tokio::{net::UdpSocket, sync::watch};
 
 const BYTES_PER_MIB: u64 = 1024 * 1024;
+const TABLE_SETTLE_TIME: Duration = Duration::from_secs(3);
+const RESTART_DELAY: Duration = Duration::from_secs(5);
 
 #[derive(Parser)]
 #[command(version, about = "DMP host (Role H)")]
@@ -64,7 +74,7 @@ struct PlanArgs {
 #[derive(Args)]
 struct ServeArgs {
     #[command(flatten)]
-    model: ModelArgs,
+    metadata: ModelArgs,
     /// Address and UDP port to listen on
     #[arg(long, default_value = "0.0.0.0:9000")]
     listen: SocketAddr,
@@ -74,6 +84,15 @@ struct ServeArgs {
     /// Do not announce this host; workers must then be given its address
     #[arg(long)]
     no_advertise: bool,
+    /// GGUF file to serve across the workers; without it, only the layer table is computed
+    #[arg(long)]
+    model: Option<PathBuf>,
+    /// The llama-server program, built with RPC support
+    #[arg(long, default_value = "llama-server", requires = "model")]
+    llama_server: PathBuf,
+    /// Further options for llama-server, after `--`
+    #[arg(last = true, requires = "model")]
+    llama_args: Vec<String>,
 }
 
 #[tokio::main]
@@ -113,12 +132,56 @@ async fn serve(args: ServeArgs) -> Result<()> {
     eprintln!("warning: the control plane is not authenticated; use a trusted network");
 
     let peer_timeout = ControlTimings::default().peer_timeout;
-    let registry = Registry::new(args.model.into(), SolverConfig::default(), peer_timeout);
+    let registry = Registry::new(args.metadata.into(), SolverConfig::default(), peer_timeout);
+    let (tables, latest_table) = watch::channel(None);
+    let on_event = |event| {
+        if let HostEvent::PlanChanged(plan) = &event {
+            tables.send_replace(plan.as_ref().ok().cloned());
+        }
+        report(event);
+    };
+    let llama = args.model.map(|model| LlamaServer {
+        program: args.llama_server,
+        model,
+        extra_args: args.llama_args,
+        settle_time: TABLE_SETTLE_TIME,
+        restart_delay: RESTART_DELAY,
+    });
+    let inference = async {
+        match &llama {
+            Some(server) => server.run(latest_table, report_llama).await,
+            None => print_flags(latest_table).await,
+        }
+    };
     tokio::select! {
-        result = run_host(socket, registry, peer_timeout, report) => result?,
-        result = signal::ctrl_c() => result?,
+        result = run_host(socket, registry, peer_timeout, on_event) => result?,
+        () = inference => {}
+        result = shutdown_signal() => result?,
     }
     Ok(())
+}
+
+/// Shows how to start llama.cpp by hand with each new table.
+async fn print_flags(mut tables: watch::Receiver<Option<LayerLocationTable>>) {
+    while tables.changed().await.is_ok() {
+        if let Some(table) = tables.borrow_and_update().as_ref() {
+            eprintln!("llama.cpp options: {}", split_flags(table).join(" "));
+        }
+    }
+}
+
+fn report_llama(event: LlamaServerEvent) {
+    match event {
+        LlamaServerEvent::Started(version, flags) => {
+            eprintln!(
+                "started llama-server for table {version}: {}",
+                flags.join(" ")
+            );
+        }
+        LlamaServerEvent::Replaced => eprintln!("stopped llama-server: the table changed"),
+        LlamaServerEvent::Exited(status) => eprintln!("llama-server stopped ({status})"),
+        LlamaServerEvent::Failed(error) => eprintln!("{error}"),
+    }
 }
 
 /// Status goes to stderr and tables to stdout, so tables can be piped elsewhere.
