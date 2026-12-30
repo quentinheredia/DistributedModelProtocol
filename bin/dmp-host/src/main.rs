@@ -3,10 +3,13 @@
 
 use std::{fs, net::SocketAddr, path::PathBuf, time::Duration};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
 use dmp_adapter::{
-    llama::{LlamaServer, LlamaServerEvent, read_metadata, split_flags},
+    llama::{
+        CacheType, ContextOptions, LlamaServer, LlamaServerEvent, planned_option, read_metadata,
+        split_flags,
+    },
     shutdown_signal,
 };
 use dmp_core::{
@@ -49,15 +52,46 @@ struct ModelArgs {
     #[arg(long)]
     quantization: Option<String>,
     /// Number of transformer layers; read from the model file when omitted
-    #[arg(long, required_unless_present = "model")]
+    #[arg(
+        long,
+        required_unless_present = "model",
+        value_parser = clap::value_parser!(u32).range(1..=10_000)
+    )]
     layers: Option<u32>,
-    /// Size of one quantized layer in MiB; read from the model file when omitted
+    /// Memory for one layer in MiB, including its share of the cache; estimated from the
+    /// model file when omitted
     #[arg(
         long,
         required_unless_present = "model",
         value_parser = clap::value_parser!(u64).range(1..=1_048_576)
     )]
     layer_mib: Option<u64>,
+    #[command(flatten)]
+    context: ContextArgs,
+}
+
+/// These decide how much memory the model needs besides its weights.
+#[derive(Args)]
+struct ContextArgs {
+    /// Tokens of context, shared by all requests in progress
+    #[arg(long, default_value_t = ContextOptions::default().size, value_parser = clap::value_parser!(u32).range(1..=1 << 30))]
+    ctx_size: u32,
+    /// Number format of the cache: f16, q8_0 or q4_0
+    #[arg(long, default_value_t = ContextOptions::default().cache_type)]
+    cache_type: CacheType,
+    /// Requests that llama-server answers at the same time
+    #[arg(long, default_value_t = ContextOptions::default().slots, value_parser = clap::value_parser!(u32).range(1..=256))]
+    parallel: u32,
+}
+
+impl ContextArgs {
+    fn options(&self) -> ContextOptions {
+        ContextOptions {
+            size: self.ctx_size,
+            cache_type: self.cache_type,
+            slots: self.parallel,
+        }
+    }
 }
 
 impl ModelArgs {
@@ -74,25 +108,35 @@ impl ModelArgs {
                     .quantization
                     .clone()
                     .unwrap_or_else(|| "unknown".into()),
-                layer_count,
-                bytes_per_layer,
+                layer_bytes: vec![bytes_per_layer; layer_count as usize],
+                // Not known without the file, so the safety margin has to cover them.
+                output_bytes: 0,
+                worker_bytes: 0,
             });
         }
         let path = self.model.as_ref().context("--model is needed")?;
-        let file = read_metadata(path).with_context(|| {
+        let file = read_metadata(path, &self.context.options()).with_context(|| {
             format!(
                 "reading {}; --layers and --layer-mib can be given instead",
                 path.display()
             )
         })?;
+        let layer_bytes = match (self.layers, bytes_per_layer) {
+            (None, None) => file.layer_bytes,
+            (layers, bytes) => {
+                let count = layers.map_or(file.layer_bytes.len(), |layers| layers as usize);
+                let largest = file.layer_bytes.iter().max().copied().unwrap_or(0);
+                vec![bytes.unwrap_or(largest); count]
+            }
+        };
         Ok(ModelMetadata {
             model_id: self.model_id.clone().unwrap_or(file.model_id),
             quantization_format: self
                 .quantization
                 .clone()
                 .unwrap_or(file.quantization_format),
-            layer_count: self.layers.unwrap_or(file.layer_count),
-            bytes_per_layer: bytes_per_layer.unwrap_or(file.bytes_per_layer),
+            layer_bytes,
+            ..file
         })
     }
 }
@@ -153,12 +197,24 @@ fn read_handshake(path: &PathBuf) -> Result<WorkerHandshake> {
 }
 
 async fn serve(args: ServeArgs) -> Result<()> {
+    if let Some(option) = planned_option(&args.llama_args) {
+        bail!(
+            "{option} changes how much memory the model needs, so it cannot follow `--`; \
+             dmp-host's own --ctx-size, --cache-type and --parallel are planned for"
+        );
+    }
     let metadata = args.model.resolve()?;
+    let context = args.model.context.options();
+    let mib = |bytes: u64| bytes.div_ceil(BYTES_PER_MIB);
     eprintln!(
-        "model {:?}: {} layers of up to {} MiB",
+        "model {:?}: {} layers of up to {} MiB with {} tokens of context, \
+         plus {} MiB on each worker and {} MiB on the last",
         metadata.model_id,
-        metadata.layer_count,
-        metadata.bytes_per_layer.div_ceil(BYTES_PER_MIB)
+        metadata.layer_bytes.len(),
+        mib(metadata.layer_bytes.iter().max().copied().unwrap_or(0)),
+        context.size,
+        mib(metadata.worker_bytes),
+        mib(metadata.output_bytes),
     );
     let socket = UdpSocket::bind(args.listen)
         .await
@@ -182,6 +238,7 @@ async fn serve(args: ServeArgs) -> Result<()> {
     let llama = args.model.model.map(|model| LlamaServer {
         program: args.llama_server,
         model,
+        context: context.clone(),
         extra_args: args.llama_args,
         settle_time: TABLE_SETTLE_TIME,
         restart_delay: RESTART_DELAY,
@@ -189,7 +246,7 @@ async fn serve(args: ServeArgs) -> Result<()> {
     let inference = async {
         match &llama {
             Some(server) => server.run(latest_table, report_llama).await,
-            None => print_flags(latest_table).await,
+            None => print_flags(latest_table, &context).await,
         }
     };
     tokio::select! {
@@ -201,10 +258,14 @@ async fn serve(args: ServeArgs) -> Result<()> {
 }
 
 /// Shows how to start llama.cpp by hand with each new table.
-async fn print_flags(mut tables: watch::Receiver<Option<LayerLocationTable>>) {
+async fn print_flags(
+    mut tables: watch::Receiver<Option<LayerLocationTable>>,
+    context: &ContextOptions,
+) {
     while tables.changed().await.is_ok() {
         if let Some(table) = tables.borrow_and_update().as_ref() {
-            eprintln!("llama.cpp options: {}", split_flags(table).join(" "));
+            let flags = [split_flags(table), context.flags()].concat();
+            eprintln!("llama.cpp options: {}", flags.join(" "));
         }
     }
 }

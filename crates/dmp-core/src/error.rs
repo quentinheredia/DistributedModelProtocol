@@ -4,7 +4,7 @@ use thiserror::Error;
 pub enum DmpError {
     #[error("model needs {required_layers} layers but the cluster can hold only {usable_layers}")]
     InsufficientClusterMemory {
-        required_layers: u32,
+        required_layers: u64,
         usable_layers: u64,
     },
     #[error("invalid model metadata: {0}")]

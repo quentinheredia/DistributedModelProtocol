@@ -10,6 +10,11 @@ use std::{
 use dmp_core::ModelMetadata;
 use thiserror::Error;
 
+use super::{
+    context::ContextOptions,
+    estimate::{cache_bytes, compute_bytes, score_bytes},
+};
+
 const MAGIC: [u8; 4] = *b"GGUF";
 /// Version 1 used 32-bit lengths and has not been written since 2023.
 const SUPPORTED_VERSIONS: std::ops::RangeInclusive<u32> = 2..=3;
@@ -17,6 +22,8 @@ const DEFAULT_ALIGNMENT: u64 = 32;
 /// Far above any real key, tensor name or model name, so that a damaged length cannot
 /// exhaust memory.
 const MAX_TEXT_BYTES: u64 = 64 * 1024;
+/// Enough for one number per layer. Longer lists describe the vocabulary.
+const MAX_LIST_ITEMS: u64 = 4096;
 
 #[derive(Debug, Error)]
 pub enum GgufError {
@@ -34,41 +41,79 @@ pub enum GgufError {
     Split,
 }
 
-/// Reads the layer count and size from a model file.
-///
-/// `bytes_per_layer` is the size of the largest layer, since the solver treats all layers
-/// as equal and must not overfill a worker.
-pub fn read_metadata(path: &Path) -> Result<ModelMetadata, GgufError> {
+/// Reads what the solver needs to know about a model file that runs with these options.
+pub fn read_metadata(path: &Path, context: &ContextOptions) -> Result<ModelMetadata, GgufError> {
     let file = File::open(path)?;
     let length = file.metadata()?.len();
-    let metadata = parse(BufReader::new(file), length)?;
+    let metadata = parse(BufReader::new(file), length, context)?;
     Ok(ModelMetadata {
-        model_id: metadata.model_id.unwrap_or_else(|| {
+        model_id: if metadata.model_id.is_empty() {
             path.file_stem()
                 .map(|stem| stem.to_string_lossy().into_owned())
                 .unwrap_or_default()
-        }),
-        quantization_format: metadata.quantization_format,
-        layer_count: metadata.layer_count,
-        bytes_per_layer: metadata.bytes_per_layer,
+        } else {
+            metadata.model_id
+        },
+        ..metadata
     })
-}
-
-struct Header {
-    model_id: Option<String>,
-    quantization_format: String,
-    layer_count: u32,
-    bytes_per_layer: u64,
 }
 
 enum Value {
     Integer(u64),
+    Integers(Vec<u64>),
     Text(String),
     /// Of a type that is not needed here.
     Other,
 }
 
-fn parse(mut input: impl Read + Seek, file_length: u64) -> Result<Header, GgufError> {
+/// The entries that describe how a model is built, whose keys start with its architecture.
+pub(super) struct Architecture<'a> {
+    name: String,
+    entries: &'a BTreeMap<String, Value>,
+}
+
+impl Architecture<'_> {
+    fn value(&self, key: &str) -> Option<&Value> {
+        self.entries.get(&format!("{}.{key}", self.name))
+    }
+
+    pub(super) fn integer(&self, key: &str) -> Option<u64> {
+        match self.value(key)? {
+            Value::Integer(value) => Some(*value),
+            _ => None,
+        }
+    }
+
+    pub(super) fn required(&self, key: &str) -> Result<u64, GgufError> {
+        self.integer(key)
+            .ok_or_else(|| GgufError::MissingKey(format!("{}.{key}", self.name)))
+    }
+
+    /// Reads an entry that is either one number for all layers or a list with one for each.
+    pub(super) fn per_layer(&self, key: &str, layer: u32) -> Option<u64> {
+        match self.value(key)? {
+            Value::Integer(value) => Some(*value),
+            Value::Integers(values) => values.get(layer as usize).copied(),
+            _ => None,
+        }
+    }
+
+    /// Like `per_layer`, for the layer with the largest number.
+    pub(super) fn largest(&self, key: &str) -> Option<u64> {
+        match self.value(key)? {
+            Value::Integer(value) => Some(*value),
+            Value::Integers(values) => values.iter().max().copied(),
+            _ => None,
+        }
+    }
+}
+
+/// Leaves `model_id` empty if the file does not name the model.
+fn parse(
+    mut input: impl Read + Seek,
+    file_length: u64,
+    context: &ContextOptions,
+) -> Result<ModelMetadata, GgufError> {
     let mut magic = [0; 4];
     input.read_exact(&mut magic)?;
     if magic != MAGIC {
@@ -99,14 +144,12 @@ fn parse(mut input: impl Read + Seek, file_length: u64) -> Result<Header, GgufEr
     if integer("split.count").is_some_and(|parts| parts > 1) {
         return Err(GgufError::Split);
     }
-    let missing = |key: &str| GgufError::MissingKey(key.to_owned());
-    let architecture =
-        text("general.architecture").ok_or_else(|| missing("general.architecture"))?;
-    let count_key = format!("{architecture}.block_count");
-    let layer_count = integer(&count_key)
-        .ok_or_else(|| missing(&count_key))?
-        .try_into()
-        .map_err(|_| GgufError::Damaged("the layer count is too large"))?;
+    let architecture = Architecture {
+        name: text("general.architecture")
+            .ok_or_else(|| GgufError::MissingKey("general.architecture".into()))?,
+        entries: &entries,
+    };
+    let layer_count = architecture.required("block_count")?;
 
     let tensors = read_tensors(&mut input, tensor_count)?;
     let alignment = integer("general.alignment").unwrap_or(DEFAULT_ALIGNMENT);
@@ -121,24 +164,50 @@ fn parse(mut input: impl Read + Seek, file_length: u64) -> Result<Header, GgufEr
         .checked_sub(data_start)
         .ok_or(GgufError::Damaged("it ends before the weights"))?;
 
-    Ok(Header {
-        model_id: text("general.name").filter(|name| !name.is_empty()),
+    let weights = add_up(tensors, data_length)?;
+
+    // Every layer has tensors of its own, so this also limits what a damaged count can do.
+    if layer_count != weights.layers.len() as u64 {
+        return Err(GgufError::Damaged("it does not contain all its layers"));
+    }
+    let layer_bytes = weights
+        .layers
+        .iter()
+        .map(|(layer, weights)| {
+            Ok(weights.saturating_add(cache_bytes(&architecture, context, *layer)?))
+        })
+        .collect::<Result<_, GgufError>>()?;
+    let vocabulary = weights.vocabulary;
+    Ok(ModelMetadata {
+        model_id: text("general.name").unwrap_or_default(),
         quantization_format: integer("general.file_type")
             .map_or_else(|| "unknown".into(), quantization_name),
-        layer_count,
-        bytes_per_layer: largest_layer(tensors, data_length)?,
+        layer_bytes,
+        output_bytes: weights.output.saturating_add(score_bytes(vocabulary)),
+        worker_bytes: compute_bytes(&architecture, context)?,
     })
 }
 
-/// Returns the offset of each tensor within the weights, and the layer it belongs to.
-fn read_tensors(input: &mut impl Read, count: u64) -> Result<Vec<(u64, Option<u32>)>, GgufError> {
+struct Tensor {
+    name: String,
+    /// Position within the weights.
+    offset: u64,
+    /// The size of its last dimension, which is the vocabulary for embeddings.
+    rows: u64,
+}
+
+fn read_tensors(input: &mut impl Read, count: u64) -> Result<Vec<Tensor>, GgufError> {
     let mut tensors = Vec::new();
     for _ in 0..count {
         let name = read_text(input)?;
         let dimensions = read_u32(input)?;
-        skip(input, u64::from(dimensions) * 8)?;
+        let mut rows = 0;
+        for _ in 0..dimensions {
+            rows = read_u64(input)?;
+        }
         let _element_type = read_u32(input)?;
-        tensors.push((read_u64(input)?, layer_of(&name)));
+        let offset = read_u64(input)?;
+        tensors.push(Tensor { name, offset, rows });
     }
     Ok(tensors)
 }
@@ -149,29 +218,49 @@ fn layer_of(tensor_name: &str) -> Option<u32> {
     layer.parse().ok()
 }
 
-/// Adds up tensor sizes per layer. Each tensor runs to the start of the next one, which
-/// includes a few bytes of padding but needs no knowledge of the element types.
-fn largest_layer(mut tensors: Vec<(u64, Option<u32>)>, data_length: u64) -> Result<u64, GgufError> {
-    tensors.sort_unstable();
+#[derive(Default)]
+struct Weights {
+    layers: BTreeMap<u32, u64>,
+    /// Everything that is loaded along with the output layer.
+    output: u64,
+    vocabulary: u64,
+}
+
+/// Adds up tensor sizes. Each tensor runs to the start of the next one, which includes a few
+/// bytes of padding but needs no knowledge of the element types.
+fn add_up(mut tensors: Vec<Tensor>, data_length: u64) -> Result<Weights, GgufError> {
+    const EMBEDDING: &str = "token_embd.weight";
+
+    // Models without an output matrix use the embeddings for both. The input embeddings stay
+    // on the Host, but the output layer then gets its own copy.
+    let has_output_matrix = tensors.iter().any(|tensor| tensor.name == "output.weight");
+    tensors.sort_unstable_by_key(|tensor| tensor.offset);
     let ends = tensors
         .iter()
         .skip(1)
-        .map(|(offset, _)| *offset)
+        .map(|tensor| tensor.offset)
         .chain([data_length]);
-    let mut layer_bytes: BTreeMap<u32, u64> = BTreeMap::new();
-    for ((start, layer), end) in tensors.iter().zip(ends) {
+    let mut weights = Weights::default();
+    for (tensor, end) in tensors.iter().zip(ends) {
         let size = end
-            .checked_sub(*start)
+            .checked_sub(tensor.offset)
             .ok_or(GgufError::Damaged("weights are missing from the end"))?;
-        if let Some(layer) = layer {
-            *layer_bytes.entry(*layer).or_default() += size;
+        if let Some(layer) = layer_of(&tensor.name) {
+            *weights.layers.entry(layer).or_default() += size;
+            continue;
         }
+        if tensor.name == EMBEDDING {
+            weights.vocabulary = tensor.rows;
+            if has_output_matrix {
+                continue;
+            }
+        }
+        weights.output += size;
     }
-    layer_bytes
-        .into_values()
-        .max()
-        .filter(|bytes| *bytes > 0)
-        .ok_or(GgufError::Damaged("it contains no layers"))
+    if weights.layers.is_empty() || weights.layers.values().any(|bytes| *bytes == 0) {
+        return Err(GgufError::Damaged("a layer has no weights"));
+    }
+    Ok(weights)
 }
 
 fn read_value(input: &mut impl Read, value_type: u32) -> Result<Value, GgufError> {
@@ -198,6 +287,10 @@ fn read_value(input: &mut impl Read, value_type: u32) -> Result<Value, GgufError
                         skip(input, length)?;
                     }
                 }
+                0..=5 | 7 | 10 | 11 if count <= MAX_LIST_ITEMS => {
+                    let values = (0..count).map(|_| read_integer(input, element_type));
+                    return Ok(Value::Integers(values.collect::<Result<_, _>>()?));
+                }
                 _ => {
                     let bytes = scalar_size(element_type)?
                         .checked_mul(count)
@@ -208,17 +301,19 @@ fn read_value(input: &mut impl Read, value_type: u32) -> Result<Value, GgufError
             Value::Other
         }
         // Unsigned integers, and signed ones, which are never negative where they matter.
-        0..=5 | 10 | 11 => {
-            let size = scalar_size(value_type)? as usize;
-            let mut bytes = [0; 8];
-            input.read_exact(&mut bytes[..size])?;
-            Value::Integer(u64::from_le_bytes(bytes))
-        }
+        0..=5 | 10 | 11 => Value::Integer(read_integer(input, value_type)?),
         _ => {
             skip(input, scalar_size(value_type)?)?;
             Value::Other
         }
     })
+}
+
+fn read_integer(input: &mut impl Read, value_type: u32) -> Result<u64, GgufError> {
+    let size = scalar_size(value_type)? as usize;
+    let mut bytes = [0; 8];
+    input.read_exact(&mut bytes[..size])?;
+    Ok(u64::from_le_bytes(bytes))
 }
 
 fn scalar_size(value_type: u32) -> Result<u64, GgufError> {
@@ -296,6 +391,7 @@ mod tests {
     use std::io::Cursor;
 
     use super::*;
+    use crate::llama::CacheType;
 
     fn text(value: &str) -> Vec<u8> {
         [&(value.len() as u64).to_le_bytes(), value.as_bytes()].concat()
@@ -320,6 +416,15 @@ mod tests {
         bytes.extend(8u32.to_le_bytes());
         bytes.extend((values.len() as u64).to_le_bytes());
         bytes.extend(values.iter().flat_map(|value| text(value)));
+        bytes
+    }
+
+    fn integer_array_entry(key: &str, values: &[u32]) -> Vec<u8> {
+        let mut bytes = text(key);
+        bytes.extend(9u32.to_le_bytes());
+        bytes.extend(4u32.to_le_bytes());
+        bytes.extend((values.len() as u64).to_le_bytes());
+        bytes.extend(values.iter().flat_map(|value| value.to_le_bytes()));
         bytes
     }
 
@@ -350,8 +455,15 @@ mod tests {
             text_array_entry("tokenizer.ggml.tokens", &["a", "bc"]),
             integer_entry("general.file_type", 15),
             integer_entry("llama.block_count", 2),
+            integer_entry("llama.embedding_length", 64),
+            integer_entry("llama.feed_forward_length", 256),
+            integer_entry("llama.attention.head_count", 4),
+            integer_entry("llama.attention.head_count_kv", 2),
         ]
     }
+
+    /// Key and value for 2 heads of 16 numbers with 2 bytes each, for 1024 tokens.
+    const TYPICAL_CACHE: u64 = 2 * (2 * 16) * 2 * 1024;
 
     const TENSORS: [(&str, u64); 5] = [
         ("token_embd.weight", 960),
@@ -361,22 +473,163 @@ mod tests {
         ("output.weight", 640),
     ];
 
-    fn parse_bytes(file: &[u8]) -> Result<Header, GgufError> {
-        parse(Cursor::new(file), file.len() as u64)
+    const CONTEXT: ContextOptions = ContextOptions {
+        size: 1024,
+        cache_type: CacheType::F16,
+        slots: 4,
+    };
+
+    fn parse_bytes(file: &[u8]) -> Result<ModelMetadata, GgufError> {
+        parse(Cursor::new(file), file.len() as u64, &CONTEXT)
+    }
+
+    /// The estimated cache of each layer, for a model with these entries.
+    fn caches(architecture: &str, entries: &[Vec<u8>]) -> Vec<u64> {
+        let mut all = vec![
+            text_entry("general.architecture", architecture),
+            integer_entry(&format!("{architecture}.block_count"), 2),
+        ];
+        all.extend_from_slice(entries);
+        let layers = parse_bytes(&gguf(&all, &TENSORS)).unwrap().layer_bytes;
+        vec![layers[0] - 96, layers[1] - 128]
     }
 
     #[test]
     fn a_typical_file_is_described() {
-        let header = parse_bytes(&gguf(&typical_entries(), &TENSORS)).unwrap();
-        assert_eq!(header.model_id.as_deref(), Some("Tiny"));
-        assert_eq!(header.quantization_format, "Q4_K_M");
-        assert_eq!(header.layer_count, 2);
+        let model = parse_bytes(&gguf(&typical_entries(), &TENSORS)).unwrap();
+        assert_eq!(model.model_id, "Tiny");
+        assert_eq!(model.quantization_format, "Q4_K_M");
     }
 
     #[test]
-    fn the_largest_layer_sets_the_size() {
-        let header = parse_bytes(&gguf(&typical_entries(), &TENSORS)).unwrap();
-        assert_eq!(header.bytes_per_layer, 128);
+    fn layers_need_their_weights_and_cache() {
+        let model = parse_bytes(&gguf(&typical_entries(), &TENSORS)).unwrap();
+        assert_eq!(model.layer_bytes, [96 + TYPICAL_CACHE, 128 + TYPICAL_CACHE]);
+    }
+
+    #[test]
+    fn the_cache_follows_the_context_options() {
+        let file = gguf(&typical_entries(), &TENSORS);
+        let cache = |context: ContextOptions| {
+            parse(Cursor::new(&file), file.len() as u64, &context)
+                .unwrap()
+                .layer_bytes[0]
+                - 96
+        };
+        let larger = ContextOptions {
+            size: 2000,
+            ..CONTEXT
+        };
+        assert_eq!(cache(larger), 2 * TYPICAL_CACHE, "rounded up to 2048");
+        let quantized = ContextOptions {
+            cache_type: CacheType::Q8_0,
+            ..CONTEXT
+        };
+        assert_eq!(cache(quantized), TYPICAL_CACHE * 34 / 64);
+    }
+
+    #[test]
+    fn stated_head_lengths_replace_the_usual_ones() {
+        let caches = caches(
+            "gemma",
+            &[
+                integer_entry("gemma.embedding_length", 64),
+                integer_entry("gemma.attention.head_count", 4),
+                integer_entry("gemma.attention.key_length", 100),
+                integer_entry("gemma.attention.value_length", 50),
+                integer_entry("gemma.attention.value_length_swa", 60),
+            ],
+        );
+        assert_eq!(caches, [4 * (100 + 60) * 2 * 1024; 2]);
+    }
+
+    #[test]
+    fn hybrid_layers_are_counted_one_by_one() {
+        let caches = caches(
+            "lfm3",
+            &[
+                integer_entry("lfm3.embedding_length", 64),
+                integer_entry("lfm3.attention.head_count", 4),
+                integer_array_entry("lfm3.attention.head_count_kv", &[0, 2]),
+                integer_entry("lfm3.shortconv.l_cache", 7),
+            ],
+        );
+        // 6 columns of 64 floats for each of the 4 slots.
+        let state = 6 * 64 * 4 * 4;
+        assert_eq!(caches, [state, TYPICAL_CACHE + state]);
+    }
+
+    #[test]
+    fn mamba_layers_have_a_state_that_ignores_the_context_size() {
+        let caches = caches(
+            "mamba",
+            &[
+                integer_entry("mamba.embedding_length", 64),
+                integer_entry("mamba.attention.head_count", 0),
+                integer_entry("mamba.ssm.inner_size", 128),
+                integer_entry("mamba.ssm.state_size", 16),
+                integer_entry("mamba.ssm.conv_kernel", 4),
+            ],
+        );
+        assert_eq!(caches, [(3 * 128 + 16 * 128) * 4 * 4; 2]);
+    }
+
+    #[test]
+    fn unknown_kinds_of_layers_count_as_full_attention() {
+        let caches = caches(
+            "novel",
+            &[
+                integer_entry("novel.embedding_length", 64),
+                integer_entry("novel.attention.head_count", 4),
+                integer_array_entry("novel.attention.head_count_kv", &[0, 2]),
+            ],
+        );
+        assert_eq!(caches, [2 * TYPICAL_CACHE, TYPICAL_CACHE]);
+    }
+
+    #[test]
+    fn the_output_matrix_and_scores_are_extra() {
+        let model = parse_bytes(&gguf(&typical_entries(), &TENSORS)).unwrap();
+        let vocabulary = 960;
+        assert_eq!(model.output_bytes, 640 + vocabulary * 512 * 4);
+    }
+
+    #[test]
+    fn shared_embeddings_are_copied_for_the_output() {
+        let model = parse_bytes(&gguf(&typical_entries(), &TENSORS[..4])).unwrap();
+        assert_eq!(model.output_bytes, 960 + 960 * 512 * 4);
+    }
+
+    #[test]
+    fn a_layer_without_weights_is_refused() {
+        assert!(matches!(
+            parse_bytes(&gguf(&typical_entries(), &TENSORS[..3])),
+            Err(GgufError::Damaged(_))
+        ));
+    }
+
+    #[test]
+    fn a_missing_width_is_an_error() {
+        let mut entries = typical_entries();
+        entries.retain(|entry| !entry.starts_with(&text("llama.embedding_length")));
+        assert!(matches!(
+            parse_bytes(&gguf(&entries, &TENSORS)),
+            Err(GgufError::MissingKey(key)) if key == "llama.embedding_length"
+        ));
+    }
+
+    #[test]
+    fn absurd_numbers_do_not_overflow() {
+        let mut entries = typical_entries();
+        for key in [
+            "embedding_length",
+            "feed_forward_length",
+            "attention.head_count_kv",
+        ] {
+            entries.push(integer_entry(&format!("llama.{key}"), u32::MAX));
+        }
+        let model = parse_bytes(&gguf(&entries, &TENSORS)).unwrap();
+        assert!(model.layer_bytes[0] > u64::from(u32::MAX));
     }
 
     #[test]

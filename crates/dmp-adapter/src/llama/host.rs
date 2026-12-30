@@ -12,13 +12,15 @@ use tokio::{
     time::timeout,
 };
 
-use super::split_flags;
+use super::{ContextOptions, split_flags};
 use crate::AdapterError;
 
 /// Runs `llama-server` with the layer placement that DMP computed.
 pub struct LlamaServer {
     pub program: PathBuf,
     pub model: PathBuf,
+    /// Must be the options that the tables were planned with.
+    pub context: ContextOptions,
     /// Passed on after DMP's own options, so they can override them.
     pub extra_args: Vec<String>,
     /// How long a table must stay unchanged before it is used. Workers tend to arrive
@@ -59,7 +61,7 @@ impl LlamaServer {
                 Err(_unchanged) => {}
             }
 
-            let flags = split_flags(&table);
+            let flags = [split_flags(&table), self.context.flags()].concat();
             match self.spawn(&flags) {
                 Ok(mut child) => {
                     on_event(LlamaServerEvent::Started(table.llt_version, flags));
@@ -125,6 +127,7 @@ mod tests {
             let server = LlamaServer {
                 program: format!("{}/tests/{script}", env!("CARGO_MANIFEST_DIR")).into(),
                 model: "model.gguf".into(),
+                context: ContextOptions::default(),
                 extra_args: Vec::new(),
                 settle_time: Duration::from_millis(100),
                 restart_delay: Duration::from_millis(10),

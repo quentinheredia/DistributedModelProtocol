@@ -2,7 +2,7 @@ use std::{cmp::Reverse, collections::HashSet};
 
 use crate::{
     error::DmpError,
-    memory::{is_allocatable, layer_capacity},
+    memory::{is_allocatable, layer_capacity, usable_bytes},
     proto::{LayerAssignment, LayerLocationTable, MemoryCategory, MemoryTier, WorkerHandshake},
     types::ModelMetadata,
 };
@@ -11,7 +11,8 @@ const INITIAL_LLT_VERSION: u64 = 1;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SolverConfig {
-    /// Fraction of available memory reserved for the OS and KV cache, in `0.0..1.0`.
+    /// Fraction of available memory held back for whatever the model's sizes do not count,
+    /// such as the OS and other programs, in `0.0..1.0`.
     pub safety_margin_pct: f32,
     /// Whether NVMe or virtual RAM may be used once Categories 1 and 2 are full.
     pub allow_cat3_overflow: bool,
@@ -30,15 +31,21 @@ impl Default for SolverConfig {
 }
 
 /// One memory tier on one worker, and how many layers it has been given.
+#[derive(Clone)]
 struct Slot<'a> {
     worker: &'a WorkerHandshake,
     category: MemoryCategory,
     bandwidth_mbps: u32,
+    usable_bytes: u64,
     capacity: u64,
     layers: u32,
 }
 
 impl Slot<'_> {
+    fn is_on(&self, worker: &WorkerHandshake) -> bool {
+        self.worker.worker_id == worker.worker_id
+    }
+
     fn has_room(&self) -> bool {
         u64::from(self.layers) < self.capacity
     }
@@ -56,6 +63,7 @@ impl Slot<'_> {
 ///
 /// Categories are filled strictly in order (GPU, RAM, then NVMe). Within a category,
 /// layers are shared in proportion to bandwidth, discounted by wireless hops.
+/// The worker with the last layers also has room for the output layer.
 /// Layers are numbered from 1. An empty `next_hop_endpoint` means "return to the Host".
 /// The table is always version 1; callers that recompute it must raise the version.
 pub fn solve_llt(
@@ -67,18 +75,8 @@ pub fn solve_llt(
     validate_config(config)?;
     validate_workers(workers)?;
 
-    let mut slots = collect_slots(model_meta, workers, config);
-    let usable_layers = slots
-        .iter()
-        .fold(0u64, |total, slot| total.saturating_add(slot.capacity));
-    if usable_layers < u64::from(model_meta.layer_count) {
-        return Err(DmpError::InsufficientClusterMemory {
-            required_layers: model_meta.layer_count,
-            usable_layers,
-        });
-    }
-
-    distribute_layers(&mut slots, model_meta.layer_count);
+    let slots = collect_slots(model_meta, workers, config);
+    let slots = place_layers(&slots, model_meta)?;
     Ok(LayerLocationTable {
         model_id: model_meta.model_id.clone(),
         quantization_format: model_meta.quantization_format.clone(),
@@ -88,14 +86,12 @@ pub fn solve_llt(
 }
 
 fn validate_model(model: &ModelMetadata) -> Result<(), DmpError> {
-    if model.layer_count == 0 {
-        return Err(DmpError::InvalidModel(
-            "layer_count must be positive".into(),
-        ));
+    if model.layer_bytes.is_empty() {
+        return Err(DmpError::InvalidModel("it has no layers".into()));
     }
-    if model.bytes_per_layer == 0 {
+    if model.layer_bytes.contains(&0) {
         return Err(DmpError::InvalidModel(
-            "bytes_per_layer must be positive".into(),
+            "every layer must have a size".into(),
         ));
     }
     Ok(())
@@ -164,11 +160,21 @@ fn collect_slots<'a>(
             worker,
             category: tier.category(),
             bandwidth_mbps: tier.bandwidth_mbps,
-            capacity: layer_capacity(tier, model.bytes_per_layer, config.safety_margin_pct),
+            usable_bytes: usable_bytes(tier, config.safety_margin_pct),
+            capacity: 0,
             layers: 0,
         })
-        .filter(|slot| slot.capacity > 0)
         .collect();
+    // Fastest tiers first, since that is where a runtime puts its buffers.
+    slots.sort_by_key(|slot| (slot.category, Reverse(slot.bandwidth_mbps)));
+    for worker in workers {
+        let own = slots.iter_mut().filter(|slot| slot.is_on(worker));
+        reserve(own, model.worker_bytes);
+    }
+    for slot in &mut slots {
+        slot.capacity = layer_capacity(slot.usable_bytes, &model.layer_bytes);
+    }
+    slots.retain(Slot::has_room);
 
     let gpu_workers: HashSet<&str> = slots
         .iter()
@@ -188,9 +194,70 @@ fn collect_slots<'a>(
     slots
 }
 
+/// Takes memory from one worker's slots, moving on to the next when one is used up.
+fn reserve<'a, 'b: 'a>(slots: impl Iterator<Item = &'a mut Slot<'b>>, mut bytes: u64) {
+    for slot in slots {
+        let taken = bytes.min(slot.usable_bytes);
+        slot.usable_bytes -= taken;
+        bytes -= taken;
+    }
+}
+
+/// Shares out all layers, with room for the output layer on the worker that ends up last.
+///
+/// Which worker that is depends on the result, so each is tried as the last one, starting
+/// from the end of the pipeline. Workers after it get nothing.
+fn place_layers<'a>(slots: &[Slot<'a>], model: &ModelMetadata) -> Result<Vec<Slot<'a>>, DmpError> {
+    let layer_count = model.layer_bytes.len() as u64;
+    let mut usable_layers = 0;
+    let mut last_is_idle = None;
+    let mut end = slots.len();
+    while let Some(last) = slots[..end].last() {
+        let mut candidate = slots[..end].to_vec();
+        let start = slots
+            .iter()
+            .position(|slot| slot.is_on(last.worker))
+            .expect("the last slot is on this worker");
+        let own = &mut candidate[start..];
+        reserve(own.iter_mut(), model.output_bytes);
+        for slot in own.iter_mut() {
+            slot.capacity = layer_capacity(slot.usable_bytes, &model.layer_bytes);
+        }
+        end = start;
+        if !own.iter().any(Slot::has_room) {
+            continue;
+        }
+        let capacity = candidate
+            .iter()
+            .fold(0u64, |total, slot| total.saturating_add(slot.capacity));
+        usable_layers = usable_layers.max(capacity);
+        if capacity < layer_count {
+            continue;
+        }
+        let mut shared = candidate.clone();
+        distribute_layers(&mut shared, layer_count);
+        if shared[start..].iter().any(|slot| slot.layers > 0) {
+            return Ok(shared);
+        }
+        last_is_idle = Some((start, candidate));
+    }
+
+    // The other workers have room for every layer but not for the output as well, so the
+    // last one has to take a layer that it would not get otherwise.
+    let Some((start, mut candidate)) = last_is_idle else {
+        return Err(DmpError::InsufficientClusterMemory {
+            required_layers: layer_count,
+            usable_layers,
+        });
+    };
+    distribute_layers(&mut candidate[start..], 1);
+    distribute_layers(&mut candidate, layer_count - 1);
+    Ok(candidate)
+}
+
 /// Gives out layers one at a time to the cheapest slot in the best category with room.
 /// Ties go to the earliest slot, which keeps the result deterministic.
-fn distribute_layers(slots: &mut [Slot], layer_count: u32) {
+fn distribute_layers(slots: &mut [Slot], layer_count: u64) {
     for _ in 0..layer_count {
         let cheapest = slots
             .iter_mut()
