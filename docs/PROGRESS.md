@@ -30,8 +30,8 @@
 ### Phase 2: Core Rust Workspace & Hardware Profiler (`25%` Complete)
 - [x] Initialize Cargo workspace (`dmp-core`, `dmp-probe`, `dmp-discovery`, `dmp-transport`, `dmp-adapter`).
 - [x] Implement `prost` build script (`build.rs`) to compile `telemetry.proto` into zero-copy Rust structs.
-- [ ] **`dmp-probe` (Memory Classifier; macOS done, Linux/Windows/Android pending):** Detect discrete/unified VRAM (`Cat 1`), `LPDDR`/`DDR` capacity & speed (`Cat 2`), and OS swap/ZRAM (`Cat 3`).
-- [ ] **`dmp-probe` (Network Telemetry; macOS done, Linux/Windows/Android pending):** Query active Wi-Fi PHY rate, generation (`Wi-Fi 5/6/7`), BSSID, and ICMP/UDP RTT to Host.
+- [ ] **`dmp-probe` (Memory Classifier; macOS and Windows done, Linux/Android pending):** Detect discrete/unified VRAM (`Cat 1`), `LPDDR`/`DDR` capacity & speed (`Cat 2`), and OS swap/ZRAM (`Cat 3`).
+- [ ] **`dmp-probe` (Network Telemetry; macOS and Windows done, Linux/Android pending):** Query active Wi-Fi PHY rate, generation (`Wi-Fi 5/6/7`), BSSID, and ICMP/UDP RTT to Host.
 - [x] **`dmp-scheduler` (LLT Solver, in `dmp-core`):** Implement bin-packing algorithm that assigns contiguous layer blocks (`start_layer..=end_layer`) weighted by memory bandwidth and hop count.
 - [x] **Memory beyond the weights (`dmp-adapter`, `dmp-core`):** Estimate the KV cache per layer, compute buffers and the output layer from the GGUF header and the context options, and place layers so that they fit. Checked against `llama-server` with two hybrid models on the CPU backend; GPU workers and pure attention models are not checked yet.
 
@@ -84,7 +84,8 @@ pub fn solve_llt(
 dmp-probe (crates/dmp-probe/src/lib.rs)
 
 /// Probes local hardware and classifies all storage/memory pools into Categories 1-4.
-pub async fn collect_memory_tiers() -> Result<Vec<MemoryTier>, ProbeError>;
+/// `device` is what runs the layers: ComputeDevice::{Any, Cpu, Gpu { .. }}.
+pub async fn collect_memory_tiers(device: &ComputeDevice) -> Result<Vec<MemoryTier>, ProbeError>;
 
 /// Measures active wireless link generation, PHY rate, and RTT to the target Host IP.
 pub async fn collect_network_telemetry(host_addr: Option<SocketAddr>) -> Result<NetworkTelemetry, ProbeError>;
@@ -93,7 +94,8 @@ dmp-adapter (crates/dmp-adapter/src/llama.rs)
 
 /// A local llama.cpp rpc-server on a free loopback port. Workers start it before joining, so it does not depend on an assignment.
 impl RpcServer {
-    pub async fn start(program: &Path) -> Result<Self, AdapterError>;
+    pub async fn start(program: &Path, device: Option<&str>) -> Result<Self, AdapterError>;
+    pub fn device(&self) -> Option<&RpcDevice>;
     pub fn address(&self) -> SocketAddr;
     pub async fn stopped(&mut self) -> AdapterError;
 }
