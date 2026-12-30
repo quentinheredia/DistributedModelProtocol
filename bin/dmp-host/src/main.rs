@@ -6,7 +6,7 @@ use std::{fs, net::SocketAddr, path::PathBuf, time::Duration};
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
 use dmp_adapter::{
-    llama::{LlamaServer, LlamaServerEvent, split_flags},
+    llama::{LlamaServer, LlamaServerEvent, read_metadata, split_flags},
     shutdown_signal,
 };
 use dmp_core::{
@@ -39,26 +39,61 @@ enum Command {
 
 #[derive(Args)]
 struct ModelArgs {
-    #[arg(long, default_value = "unnamed-model")]
-    model_id: String,
-    #[arg(long, default_value = "Q4_K_M")]
-    quantization: String,
-    /// Number of transformer layers in the model
+    /// GGUF file to read the model's layers from; `serve` also runs it across the workers
     #[arg(long)]
-    layers: u32,
-    /// Size of one quantized layer in MiB
-    #[arg(long, value_parser = clap::value_parser!(u64).range(1..=1_048_576))]
-    layer_mib: u64,
+    model: Option<PathBuf>,
+    /// Name to show in the layer table
+    #[arg(long)]
+    model_id: Option<String>,
+    /// Quantization to show in the layer table, for example Q4_K_M
+    #[arg(long)]
+    quantization: Option<String>,
+    /// Number of transformer layers; read from the model file when omitted
+    #[arg(long, required_unless_present = "model")]
+    layers: Option<u32>,
+    /// Size of one quantized layer in MiB; read from the model file when omitted
+    #[arg(
+        long,
+        required_unless_present = "model",
+        value_parser = clap::value_parser!(u64).range(1..=1_048_576)
+    )]
+    layer_mib: Option<u64>,
 }
 
-impl From<ModelArgs> for ModelMetadata {
-    fn from(args: ModelArgs) -> Self {
-        Self {
-            model_id: args.model_id,
-            quantization_format: args.quantization,
-            layer_count: args.layers,
-            bytes_per_layer: args.layer_mib * BYTES_PER_MIB,
+impl ModelArgs {
+    /// Combines the options with the model file, which is only read for what they lack.
+    fn resolve(&self) -> Result<ModelMetadata> {
+        let bytes_per_layer = self.layer_mib.map(|mib| mib * BYTES_PER_MIB);
+        if let (Some(layer_count), Some(bytes_per_layer)) = (self.layers, bytes_per_layer) {
+            return Ok(ModelMetadata {
+                model_id: self
+                    .model_id
+                    .clone()
+                    .unwrap_or_else(|| "unnamed-model".into()),
+                quantization_format: self
+                    .quantization
+                    .clone()
+                    .unwrap_or_else(|| "unknown".into()),
+                layer_count,
+                bytes_per_layer,
+            });
         }
+        let path = self.model.as_ref().context("--model is needed")?;
+        let file = read_metadata(path).with_context(|| {
+            format!(
+                "reading {}; --layers and --layer-mib can be given instead",
+                path.display()
+            )
+        })?;
+        Ok(ModelMetadata {
+            model_id: self.model_id.clone().unwrap_or(file.model_id),
+            quantization_format: self
+                .quantization
+                .clone()
+                .unwrap_or(file.quantization_format),
+            layer_count: self.layers.unwrap_or(file.layer_count),
+            bytes_per_layer: bytes_per_layer.unwrap_or(file.bytes_per_layer),
+        })
     }
 }
 
@@ -74,7 +109,7 @@ struct PlanArgs {
 #[derive(Args)]
 struct ServeArgs {
     #[command(flatten)]
-    metadata: ModelArgs,
+    model: ModelArgs,
     /// Address and UDP port to listen on
     #[arg(long, default_value = "0.0.0.0:9000")]
     listen: SocketAddr,
@@ -84,9 +119,6 @@ struct ServeArgs {
     /// Do not announce this host; workers must then be given its address
     #[arg(long)]
     no_advertise: bool,
-    /// GGUF file to serve across the workers; without it, only the layer table is computed
-    #[arg(long)]
-    model: Option<PathBuf>,
     /// The llama-server program, built with RPC support
     #[arg(long, default_value = "llama-server", requires = "model")]
     llama_server: PathBuf,
@@ -109,7 +141,7 @@ fn plan(args: PlanArgs) -> Result<()> {
         .iter()
         .map(read_handshake)
         .collect::<Result<Vec<_>>>()?;
-    let llt = solve_llt(&args.model.into(), &workers, &SolverConfig::default())?;
+    let llt = solve_llt(&args.model.resolve()?, &workers, &SolverConfig::default())?;
     println!("{}", serde_json::to_string_pretty(&llt)?);
     Ok(())
 }
@@ -121,6 +153,13 @@ fn read_handshake(path: &PathBuf) -> Result<WorkerHandshake> {
 }
 
 async fn serve(args: ServeArgs) -> Result<()> {
+    let metadata = args.model.resolve()?;
+    eprintln!(
+        "model {:?}: {} layers of up to {} MiB",
+        metadata.model_id,
+        metadata.layer_count,
+        metadata.bytes_per_layer.div_ceil(BYTES_PER_MIB)
+    );
     let socket = UdpSocket::bind(args.listen)
         .await
         .with_context(|| format!("listening on {}", args.listen))?;
@@ -132,7 +171,7 @@ async fn serve(args: ServeArgs) -> Result<()> {
     eprintln!("warning: the control plane is not authenticated; use a trusted network");
 
     let peer_timeout = ControlTimings::default().peer_timeout;
-    let registry = Registry::new(args.metadata.into(), SolverConfig::default(), peer_timeout);
+    let registry = Registry::new(metadata, SolverConfig::default(), peer_timeout);
     let (tables, latest_table) = watch::channel(None);
     let on_event = |event| {
         if let HostEvent::PlanChanged(plan) = &event {
@@ -140,7 +179,7 @@ async fn serve(args: ServeArgs) -> Result<()> {
         }
         report(event);
     };
-    let llama = args.model.map(|model| LlamaServer {
+    let llama = args.model.model.map(|model| LlamaServer {
         program: args.llama_server,
         model,
         extra_args: args.llama_args,
