@@ -1,12 +1,35 @@
 # Distributed Model Protocol (DMP)
 
-> **Status:** Draft specification (`v0.1.0`). The Rust workspace is scaffolded (crate and module layout, protobuf definitions) but has no working implementation yet.  
+> **Status:** Draft specification (`v0.1.0`). The wire schema and layer solver (`dmp-core`) work, `dmp-worker probe` measures the local machine (macOS only), and `dmp-host plan` runs the solver offline. Discovery, transport and inference are not implemented yet.  
 > **Core Runtime:** Rust (`tokio`, `prost`, `sysinfo`)  
 > **Execution Backends:** `llama.cpp` RPC / `vLLM` / `llm-d`  
 
 The **Distributed Model Protocol (DMP)** is a hardware- and network-aware orchestration protocol designed to distribute and execute Large Language Model (LLM) inference across heterogeneous consumer and enterprise devices.
 
 Rather than relying on monolithic GPU clusters or cloud APIs, DMP pools fragmented compute, unified memory, and wireless/wired network capacity across local devices (desktops, laptops and smartphones) to run models that exceed the memory limits of any single node. The protocol bridges physical network telemetry with neural network layer partitioning, dynamically mapping transformer blocks to the most capable hardware on the network while accounting for wireless bandwidth, hop counts, and memory throughput.
+
+---
+
+## Quick Start
+
+Requires a stable Rust toolchain; `protoc` is not needed.
+
+```bash
+cargo test --workspace
+```
+
+Plan how a 60-layer model would be split across a desktop GPU and a phone:
+
+```bash
+cargo run -p dmp-host -- plan --layers 60 --layer-mib 230 examples/desktop_rtx4070.json example_payload.json
+```
+
+On macOS, measure this machine and plan with the real numbers:
+
+```bash
+cargo run -p dmp-worker -- probe --worker-id ID-02 > target/this-mac.json
+cargo run -p dmp-host -- plan --layers 60 --layer-mib 230 target/this-mac.json example_payload.json
+```
 
 ---
 

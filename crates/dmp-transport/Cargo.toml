@@ -1,2 +1,11 @@
+[package]
+name = "dmp-transport"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
 # Goal: Package control-plane, tensor relay, framing, and compression transport.
 # Required dependencies: tokio, quinn or QUIC support, bytes, thiserror, and serde.
