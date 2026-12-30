@@ -33,6 +33,7 @@
 - [ ] **`dmp-probe` (Memory Classifier; macOS done, Linux/Windows/Android pending):** Detect discrete/unified VRAM (`Cat 1`), `LPDDR`/`DDR` capacity & speed (`Cat 2`), and OS swap/ZRAM (`Cat 3`).
 - [ ] **`dmp-probe` (Network Telemetry; macOS done, Linux/Windows/Android pending):** Query active Wi-Fi PHY rate, generation (`Wi-Fi 5/6/7`), BSSID, and ICMP/UDP RTT to Host.
 - [x] **`dmp-scheduler` (LLT Solver, in `dmp-core`):** Implement bin-packing algorithm that assigns contiguous layer blocks (`start_layer..=end_layer`) weighted by memory bandwidth and hop count.
+- [x] **Memory beyond the weights (`dmp-adapter`, `dmp-core`):** Estimate the KV cache per layer, compute buffers and the output layer from the GGUF header and the context options, and place layers so that they fit. Checked against `llama-server` with two hybrid models on the CPU backend; GPU workers and pure attention models are not checked yet.
 
 ### Phase 3: Discovery & Transport Layer (`0%` Complete)
 - [ ] **Enterprise Discovery (`dmp-discovery::wlc`):** Implement SNMPv3 / REST API poller for WLC client-to-AP association mapping (Use Case 1).
@@ -59,9 +60,17 @@ All crates must adhere to these canonical interfaces so components remain decoup
 ### `dmp-core` (`crates/dmp-core/src/scheduler.rs`)
 ```rust
 pub struct SolverConfig {
-    pub safety_margin_pct: f32,      // Default: 0.15 (reserve 15% RAM for OS/KV cache)
+    pub safety_margin_pct: f32,      // Default: 0.15 (reserve 15% for the OS and whatever is not estimated)
     pub allow_cat3_overflow: bool,   // Default: true (use NVMe/ZRAM if Cat 1+2 full)
     pub max_wireless_hops: u8,       // Default: 2 for Use Case 2, 1 for Use Case 1
+}
+
+pub struct ModelMetadata {
+    pub model_id: String,
+    pub quantization_format: String,
+    pub layer_bytes: Vec<u64>,       // Weights and cache of each layer, in order
+    pub output_bytes: u64,           // Extra on the worker with the last layer
+    pub worker_bytes: u64,           // Extra on every worker in use (compute buffers)
 }
 
 /// Computes a deterministic LayerLocationTable from active WorkerHandshakes.
@@ -88,6 +97,12 @@ impl RpcServer {
     pub fn address(&self) -> SocketAddr;
     pub async fn stopped(&mut self) -> AdapterError;
 }
+
+/// The context size, cache type and slots. Used both to plan layers and to start llama-server.
+pub struct ContextOptions { pub size: u32, pub cache_type: CacheType, pub slots: u32 }
+
+/// Reads a GGUF header and estimates the memory that the solver must allow for.
+pub fn read_metadata(path: &Path, context: &ContextOptions) -> Result<ModelMetadata, GgufError>;
 
 /// Translates an LLT into llama.cpp placement options (--rpc, --device, --tensor-split, ...).
 pub fn split_flags(table: &LayerLocationTable) -> Vec<String>;

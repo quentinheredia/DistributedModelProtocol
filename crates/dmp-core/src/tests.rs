@@ -11,12 +11,13 @@ use MemoryCategory::{Cat1Gpu, Cat2SysRam, Cat3NvmeSwap, Cat4Legacy};
 
 const LAYER: u64 = 1_000;
 
-fn model(layer_count: u32) -> ModelMetadata {
+fn model(layer_count: usize) -> ModelMetadata {
     ModelMetadata {
         model_id: "test-model".into(),
         quantization_format: "Q4_K_M".into(),
-        layer_count,
-        bytes_per_layer: LAYER,
+        layer_bytes: vec![LAYER; layer_count],
+        output_bytes: 0,
+        worker_bytes: 0,
     }
 }
 
@@ -238,6 +239,179 @@ fn a_nan_margin_is_rejected() {
     assert!(matches!(
         solve_llt(&model(1), &reference_cluster(), &config),
         Err(DmpError::InvalidConfig(_))
+    ));
+}
+
+/// Layers 1, 3, 5... need one unit of memory and layers 2, 4, 6... need three.
+fn uneven_model(layer_count: usize) -> ModelMetadata {
+    ModelMetadata {
+        layer_bytes: [LAYER, 3 * LAYER].repeat(layer_count.div_ceil(2))[..layer_count].to_vec(),
+        ..model(layer_count)
+    }
+}
+
+/// Checks a table against the memory of each worker, counting everything it must hold.
+fn assert_nothing_is_overfilled(
+    llt: &LayerLocationTable,
+    model: &ModelMetadata,
+    workers: &[WorkerHandshake],
+) {
+    let last = &llt.pipeline.last().unwrap().worker_id;
+    for worker in workers {
+        let layers: u64 = llt
+            .pipeline
+            .iter()
+            .filter(|block| block.worker_id == worker.worker_id)
+            .flat_map(|block| block.start_layer..=block.end_layer)
+            .map(|layer| model.layer_bytes[layer as usize - 1])
+            .sum();
+        if layers == 0 {
+            continue;
+        }
+        let output = if worker.worker_id == *last {
+            model.output_bytes
+        } else {
+            0
+        };
+        let available: u64 = worker.memory_tiers.iter().map(|t| t.available_bytes).sum();
+        let needed = layers + output + model.worker_bytes;
+        assert!(needed <= available, "{}: {needed}", worker.worker_id);
+    }
+}
+
+#[test]
+fn uneven_layers_fit_wherever_they_land() {
+    let workers = [
+        worker("a", 0, vec![tier(Cat2SysRam, 8, 1)]),
+        worker("b", 0, vec![tier(Cat2SysRam, 8, 1)]),
+    ];
+    let model = uneven_model(8);
+    let llt = solve_llt(&model, &workers, &no_margin()).unwrap();
+    assert_nothing_is_overfilled(&llt, &model, &workers);
+    assert_eq!((layers_on(&llt, "a"), layers_on(&llt, "b")), (4, 4));
+}
+
+#[test]
+fn a_run_of_large_layers_limits_a_worker() {
+    // Two of the three-unit layers in a row never fit, although seven small ones would.
+    let model = ModelMetadata {
+        layer_bytes: [vec![LAYER; 7], vec![3 * LAYER; 2]].concat(),
+        ..model(9)
+    };
+    let workers = [worker("a", 0, vec![tier(Cat2SysRam, 5, 1)])];
+    assert_eq!(
+        solve_llt(&model, &workers, &no_margin()),
+        Err(DmpError::InsufficientClusterMemory {
+            required_layers: 9,
+            usable_layers: 1,
+        })
+    );
+}
+
+#[test]
+fn the_output_layer_takes_room_on_the_last_worker_only() {
+    let workers = [
+        worker("a", 0, vec![tier(Cat2SysRam, 10, 1)]),
+        worker("b", 0, vec![tier(Cat2SysRam, 10, 1)]),
+    ];
+    let model = ModelMetadata {
+        output_bytes: 4 * LAYER,
+        ..model(16)
+    };
+    let llt = solve_llt(&model, &workers, &no_margin()).unwrap();
+    assert_nothing_is_overfilled(&llt, &model, &workers);
+    assert_eq!((layers_on(&llt, "a"), layers_on(&llt, "b")), (10, 6));
+}
+
+#[test]
+fn an_unused_worker_does_not_hold_the_output_layer() {
+    let workers = [
+        worker("gpu", 0, vec![tier(Cat1Gpu, 10, 1)]),
+        worker("ram", 0, vec![tier(Cat2SysRam, 10, 1)]),
+    ];
+    let model = ModelMetadata {
+        output_bytes: 2 * LAYER,
+        ..model(8)
+    };
+    let llt = solve_llt(&model, &workers, &no_margin()).unwrap();
+    assert_eq!(layers_on(&llt, "gpu"), 8);
+}
+
+#[test]
+fn a_layer_moves_when_only_the_output_layer_does_not_fit() {
+    let workers = [
+        worker("gpu", 0, vec![tier(Cat1Gpu, 10, 1)]),
+        worker("ram", 0, vec![tier(Cat2SysRam, 10, 1)]),
+    ];
+    let model = ModelMetadata {
+        output_bytes: 2 * LAYER,
+        ..model(10)
+    };
+    let llt = solve_llt(&model, &workers, &no_margin()).unwrap();
+    assert_nothing_is_overfilled(&llt, &model, &workers);
+    assert_eq!((layers_on(&llt, "gpu"), layers_on(&llt, "ram")), (9, 1));
+}
+
+#[test]
+fn a_worker_too_small_for_the_output_layer_is_left_out() {
+    let workers = [
+        worker("a", 0, vec![tier(Cat2SysRam, 10, 1)]),
+        worker("b", 0, vec![tier(Cat2SysRam, 2, 1)]),
+    ];
+    let model = ModelMetadata {
+        output_bytes: 3 * LAYER,
+        ..model(7)
+    };
+    let llt = solve_llt(&model, &workers, &no_margin()).unwrap();
+    assert_eq!(layers_on(&llt, "a"), 7);
+}
+
+#[test]
+fn every_used_worker_keeps_room_for_its_buffers() {
+    let workers = [
+        worker("a", 0, vec![tier(Cat2SysRam, 10, 1)]),
+        worker("b", 0, vec![tier(Cat2SysRam, 10, 1)]),
+    ];
+    let model = |layer_count| ModelMetadata {
+        worker_bytes: 3 * LAYER,
+        output_bytes: LAYER,
+        ..model(layer_count)
+    };
+    let llt = solve_llt(&model(13), &workers, &no_margin()).unwrap();
+    assert_nothing_is_overfilled(&llt, &model(13), &workers);
+    assert_eq!(
+        solve_llt(&model(14), &workers, &no_margin()),
+        Err(DmpError::InsufficientClusterMemory {
+            required_layers: 14,
+            usable_layers: 13,
+        })
+    );
+}
+
+#[test]
+fn buffers_larger_than_one_tier_continue_in_the_next() {
+    let workers = [worker(
+        "a",
+        0,
+        vec![tier(Cat1Gpu, 2, 9), tier(Cat2SysRam, 10, 1)],
+    )];
+    let model = ModelMetadata {
+        worker_bytes: 5 * LAYER,
+        ..model(7)
+    };
+    let llt = solve_llt(&model, &workers, &no_margin()).unwrap();
+    assert_eq!(llt.pipeline, [assignment("a", (1, 7), Cat2SysRam, "")]);
+}
+
+#[test]
+fn a_layer_without_a_size_is_rejected() {
+    let model = ModelMetadata {
+        layer_bytes: vec![LAYER, 0],
+        ..model(2)
+    };
+    assert!(matches!(
+        solve_llt(&model, &reference_cluster(), &no_margin()),
+        Err(DmpError::InvalidModel(_))
     ));
 }
 

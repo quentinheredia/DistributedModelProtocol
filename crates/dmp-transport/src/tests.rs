@@ -33,12 +33,13 @@ const TIMINGS: ControlTimings = ControlTimings {
 /// Generous, so that a busy CI machine does not cause false failures.
 const TEST_TIMEOUT: Duration = Duration::from_secs(10);
 
-fn registry(layer_count: u32) -> Registry {
+fn registry(layer_count: usize) -> Registry {
     let model = ModelMetadata {
         model_id: "test-model".into(),
         quantization_format: "Q4_K_M".into(),
-        layer_count,
-        bytes_per_layer: 1,
+        layer_bytes: vec![1; layer_count],
+        output_bytes: 0,
+        worker_bytes: 0,
     };
     let config = SolverConfig {
         safety_margin_pct: 0.0,
@@ -217,7 +218,7 @@ async fn local_socket() -> (UdpSocket, SocketAddr) {
 }
 
 /// Starts a Host on loopback and returns its address and events.
-async fn start_host(layer_count: u32) -> (SocketAddr, mpsc::UnboundedReceiver<HostEvent>) {
+async fn start_host(layer_count: usize) -> (SocketAddr, mpsc::UnboundedReceiver<HostEvent>) {
     let (socket, address) = local_socket().await;
     let (events, receiver) = mpsc::unbounded_channel();
     tokio::spawn(run_host(

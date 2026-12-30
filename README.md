@@ -48,7 +48,38 @@ To run a model across the workers, give the host a GGUF file and a `llama-server
 cargo run -p dmp-host -- serve --model model.gguf --llama-server /path/to/llama-server -- --port 8080
 ```
 
-The layer count and size are read from the file. For a model split into several GGUF files, give `--layers` and `--layer-mib` as well; the count must match the model, or llama.cpp will place layers differently from the table. Options after `--` go to `llama-server`. When a worker joins or leaves, `llama-server` is restarted with the new layer table, and requests in progress are lost. Without `--model`, the host prints the llama.cpp options for each table instead.
+The layer count and memory needs are read from the file. For a model split into several GGUF files, give `--layers` and `--layer-mib` as well; the count must match the model, or llama.cpp will place layers differently from the table. Options after `--` go to `llama-server`. When a worker joins or leaves, `llama-server` is restarted with the new layer table, and requests in progress are lost. Without `--model`, the host prints the llama.cpp options for each table instead.
+
+### Context size and memory
+
+A longer context needs more memory on every worker, so set it with DMP's own options, before `--`:
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--ctx-size` | 4096 | Tokens of context, shared by all requests in progress |
+| `--cache-type` | `f16` | Number format of the cache; `q8_0` and `q4_0` take about a half and a quarter of the memory |
+| `--parallel` | 4 | Requests answered at the same time |
+
+The host plans the layers with these values and passes the same ones to `llama-server`. It refuses options after `--` that would change them, such as `-c`, and others that change memory use, such as `-ub`, `-fa` and `--swa-full`. If the cluster is too small for the context, there is no layer table, and `llama-server` does not start.
+
+From the file's header, DMP estimates:
+
+* **Each layer:** its weights and its part of the cache. Layers may differ, as in hybrid models. Layers of an unknown kind count as full attention, and layers with a sliding window as if they kept the whole context.
+* **Each worker:** compute buffers, for batches of 512 tokens with flash attention.
+* **The last worker:** the output layer, and the scores it computes for each word in the vocabulary.
+
+The solver also leaves 15% of each worker's available memory free. That margin covers what is not estimated: the OS and other programs, `rpc-server` itself, copies made while loading, devices without flash attention, a draft or vision model, and `llama-server` settings made through environment variables. With both `--layers` and `--layer-mib`, the file is not read, so `--layer-mib` must include the cache, and the margin also has to cover the compute buffers and the output layer.
+
+In MiB, compared with what `llama-server` 1.2.0 reported for two workers on one Mac (12 layers each, CPU backend):
+
+| Model | Context | First worker: estimate / real | Last worker: estimate / real |
+|---|---|---|---|
+| LFM3-1.7B Q4_K_M | 512 | 589 / 539 | 1042 / 706 |
+| | 4096 | 640 / 582 | 1100 / 751 |
+| | 32768 | 1046 / 864 | 1562 / 1033 |
+| | 262144 | 4294 / 3118 | 5258 / 3287 |
+| LFM2.5-8B-A1B Q4_K_M | 4096 | 2364 / 2304 | 3201 / 2871 |
+| | 65536 | 2994 / 2908 | 3831 / 3475 |
 
 Everything so far has been tested on one Mac only. [docs/TWO_MACHINE_TEST.md](docs/TWO_MACHINE_TEST.md) is the plan for the first test across Wi-Fi.
 
