@@ -114,9 +114,10 @@ async fn server_is_listening(address: SocketAddr) -> bool {
     false
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
+    use crate::llama::fake_program;
 
     #[tokio::test]
     async fn a_missing_program_is_reported() {
@@ -126,8 +127,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_reason_for_a_failed_start_is_reported() {
-        let program = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake-crash.sh");
-        let Err(error) = RpcServer::start(Path::new(program)).await else {
+        let Err(error) = RpcServer::start(&fake_program("fake-crash")).await else {
             panic!("the server should not have started");
         };
         assert!(error.to_string().contains("no usable device"), "{error}");

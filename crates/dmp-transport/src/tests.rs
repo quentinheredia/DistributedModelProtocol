@@ -6,7 +6,7 @@ use std::{
 use dmp_core::{
     DmpError, ModelMetadata, SolverConfig,
     proto::{
-        HeartbeatAck, MemoryCategory, MemoryTier, NetworkTelemetry, WorkerHandshake,
+        Heartbeat, HeartbeatAck, MemoryCategory, MemoryTier, NetworkTelemetry, WorkerHandshake,
         control_message::Body,
     },
 };
@@ -332,4 +332,22 @@ async fn stray_traffic_does_not_stop_the_host() {
             assert_eq!(next(&mut host_events).await, HostEvent::Joined("a".into()));
         })
         .await;
+}
+
+/// Windows reports a reply that could not be delivered as an error on the next receive.
+#[tokio::test]
+async fn a_worker_that_vanished_does_not_stop_the_host() {
+    let (host, mut events) = start_host(10).await;
+    for id in ["a", "b", "c"] {
+        let (socket, control) = local_socket().await;
+        let heartbeat = Heartbeat {
+            sequence: 1,
+            worker: Some(worker(id, control)),
+        };
+        let message = encode(Body::Heartbeat(heartbeat)).unwrap();
+        socket.send_to(&message, host).await.unwrap();
+        // Closing the socket at once leaves the Host answering a closed port.
+        drop(socket);
+        while next(&mut events).await != HostEvent::Joined(id.into()) {}
+    }
 }
