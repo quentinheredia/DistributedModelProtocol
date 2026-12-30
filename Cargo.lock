@@ -159,6 +159,11 @@ dependencies = [
 [[package]]
 name = "dmp-adapter"
 version = "0.1.0"
+dependencies = [
+ "dmp-core",
+ "thiserror",
+ "tokio",
+]
 
 [[package]]
 name = "dmp-core"
@@ -189,6 +194,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "dmp-adapter",
  "dmp-core",
  "dmp-discovery",
  "dmp-transport",
@@ -225,6 +231,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "dmp-adapter",
  "dmp-core",
  "dmp-discovery",
  "dmp-probe",

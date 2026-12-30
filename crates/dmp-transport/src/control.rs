@@ -4,7 +4,7 @@
 //!
 //! Messages are neither encrypted nor authenticated: use it on trusted networks only.
 
-mod codec;
+pub(crate) mod codec;
 mod host;
 mod registry;
 mod worker;

@@ -7,5 +7,8 @@ publish.workspace = true
 [lints]
 workspace = true
 
-# Goal: Package runtime adapters and process supervision for inference backends.
-# Required dependencies: tokio, async-trait, serde, thiserror, and backend CLI integrations.
+[dependencies]
+dmp-core.workspace = true
+thiserror = "2.0.27"
+tokio = { version = "1.55.1", features = ["io-util", "macros", "net", "process", "rt", "signal", "sync", "time"] }
+

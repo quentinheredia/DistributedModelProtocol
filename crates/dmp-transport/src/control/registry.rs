@@ -11,8 +11,9 @@ use dmp_core::{
 };
 use thiserror::Error;
 
-/// These two limits keep a full table within one datagram.
-const MAX_WORKERS: usize = 32;
+/// llama.cpp supports 16 RPC servers. Both limits also keep a full table within one
+/// datagram.
+const MAX_WORKERS: usize = 16;
 const MAX_WORKER_ID_BYTES: usize = 32;
 
 /// Why a heartbeat was refused.

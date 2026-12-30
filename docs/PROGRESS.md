@@ -42,9 +42,9 @@
 - [ ] **Direct Worker-to-Worker Relay (deferred):** `W1 -> W2` forwarding with optional `FP8`/`INT8` activation quantization. llama.cpp RPC servers cannot do this, so it needs another runtime.
 
 ### Phase 4: Inference Backend Adapters (`0%` Complete)
-- [ ] **`llama.cpp` RPC Wrapper:** Auto-spawn `rpc-server` on Workers, bind to loopback, and pass dynamically generated `--rpc` and `--tensor-split` flags to `llama-cli` / `llama-server` on Host.
+- [x] **`llama.cpp` RPC Wrapper:** Auto-spawn `rpc-server` on Workers, bind to loopback, and pass dynamically generated `--rpc` and `--tensor-split` flags to `llama-cli` / `llama-server` on Host.
 - [ ] **`vLLM` / `llm-d` Integration:** Export `LLT` topology maps to `llm-d` routing tables for multi-AP enterprise clusters.
-- [ ] **Fault Tolerance & Rebalancing:** Detect Worker thermal throttling or disconnect mid-session, recompute `LLT`, and hot-reload affected layer shards.
+- [ ] **Fault Tolerance & Rebalancing (disconnects done by restarting `llama-server`; thermal throttling and reloading only the affected layers pending):** Detect Worker thermal throttling or disconnect mid-session, recompute `LLT`, and hot-reload affected layer shards.
 
 ### Phase 5: Sinapse Control Plane & Observability (`0%` Complete)
 - [ ] Export live `LLT` and network telemetry as structured JSON/YAML for the Sinapse Rust OSI Topology Modeler.
@@ -80,19 +80,24 @@ pub async fn collect_memory_tiers() -> Result<Vec<MemoryTier>, ProbeError>;
 /// Measures active wireless link generation, PHY rate, and RTT to the target Host IP.
 pub async fn collect_network_telemetry(host_addr: Option<SocketAddr>) -> Result<NetworkTelemetry, ProbeError>;
 
-dmp-adapter (crates/dmp-adapter/src/backend.rs)
+dmp-adapter (crates/dmp-adapter/src/llama.rs)
 
-#[async_trait]
-pub trait InferenceBackend: Send + Sync {
-    /// Launches the local worker execution server (e.g., llama.cpp rpc-server) on an ephemeral loopback port.
-    async fn start_worker_runtime(&mut self, assignment: &LayerAssignment) -> Result<SocketAddr, AdapterError>;
-
-    /// Configures and launches the Host inference orchestrator using the computed LLT.
-    async fn start_host_orchestrator(&mut self, llt: &LayerLocationTable, model_path: &Path) -> Result<(), AdapterError>;
-
-    /// Gracefully drains active tensor streams before an LLT rebalance.
-    async fn drain_and_reload(&mut self, new_llt: &LayerLocationTable) -> Result<(), AdapterError>;
+/// A local llama.cpp rpc-server on a free loopback port. Workers start it before joining, so it does not depend on an assignment.
+impl RpcServer {
+    pub async fn start(program: &Path) -> Result<Self, AdapterError>;
+    pub fn address(&self) -> SocketAddr;
+    pub async fn stopped(&mut self) -> AdapterError;
 }
+
+/// Translates an LLT into llama.cpp placement options (--rpc, --device, --tensor-split, ...).
+pub fn split_flags(table: &LayerLocationTable) -> Vec<String>;
+
+/// Keeps llama-server running for the latest LLT, and restarts it when the LLT changes.
+impl LlamaServer {
+    pub async fn run(&self, tables: watch::Receiver<Option<LayerLocationTable>>, on_event: impl FnMut(LlamaServerEvent));
+}
+
+A shared InferenceBackend trait is left until the vLLM backend shows what the two have in common.
 
 4. Coding & Engineering Standards
 Memory & Allocation Discipline:

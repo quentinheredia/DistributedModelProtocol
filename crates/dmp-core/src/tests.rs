@@ -75,6 +75,7 @@ fn assignment(id: &str, layers: (u32, u32), tier: MemoryCategory, next: &str) ->
         end_layer: layers.1,
         target_tier: tier.into(),
         next_hop_endpoint: next.into(),
+        tensor_endpoint: format!("{id}:9001"),
     }
 }
 

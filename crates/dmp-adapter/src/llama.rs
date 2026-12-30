@@ -1,3 +1,9 @@
-//! Goal: Integrate llama.cpp rpc-server and Host CLI processes.
-//! Required functions: spawn rpc-server on a loopback port, bind tensor endpoints,
-//! generate --rpc/--tensor-split flags, supervise processes, and drain streams.
+//! llama.cpp, built with `-DGGML_RPC=ON`.
+
+mod flags;
+mod host;
+mod worker;
+
+pub use flags::split_flags;
+pub use host::{LlamaServer, LlamaServerEvent};
+pub use worker::RpcServer;

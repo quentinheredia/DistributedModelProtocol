@@ -8,6 +8,7 @@ edition = "2024"
 publish = false
 
 [workspace.dependencies]
+dmp-adapter = { path = "crates/dmp-adapter" }
 dmp-core = { path = "crates/dmp-core" }
 dmp-discovery = { path = "crates/dmp-discovery" }
 dmp-probe = { path = "crates/dmp-probe" }

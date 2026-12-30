@@ -5,7 +5,10 @@ use std::{
 
 use dmp_core::{
     DmpError, ModelMetadata, SolverConfig,
-    proto::{MemoryCategory, MemoryTier, NetworkTelemetry, WorkerHandshake},
+    proto::{
+        HeartbeatAck, MemoryCategory, MemoryTier, NetworkTelemetry, WorkerHandshake,
+        control_message::Body,
+    },
 };
 use tokio::{
     net::UdpSocket,
@@ -16,7 +19,10 @@ use tokio::{
 
 use crate::{
     TransportError,
-    control::{ControlTimings, HostEvent, Registry, Rejection, WorkerEvent, WorkerLink, run_host},
+    control::{
+        ControlTimings, HostEvent, Registry, Rejection, WorkerEvent, WorkerLink, codec::encode,
+        run_host,
+    },
 };
 
 const PEER_TIMEOUT: Duration = Duration::from_millis(400);
@@ -162,6 +168,46 @@ fn a_bad_handshake_does_not_disturb_the_plan() {
         Err(Rejection::Invalid(DmpError::InvalidTelemetry { .. }))
     ));
     assert_eq!(version(&registry), 1);
+}
+
+#[test]
+fn the_largest_possible_table_fits_in_one_datagram() {
+    let mut registry = registry(16 * 3);
+    let now = Instant::now();
+    for i in 0..16u16 {
+        let ip = std::net::Ipv6Addr::new(
+            0xfd00,
+            0x1111,
+            0x2222,
+            0x3333,
+            0x4444,
+            0x5555,
+            0x6666,
+            0x1000 + i,
+        );
+        let control = SocketAddr::from((ip, 65535));
+        let mut handshake = worker(&format!("{i:032}"), control);
+        handshake.memory_tiers = [
+            MemoryCategory::Cat1Gpu,
+            MemoryCategory::Cat2SysRam,
+            MemoryCategory::Cat3NvmeSwap,
+        ]
+        .map(|category| MemoryTier {
+            category: category.into(),
+            total_bytes: 1,
+            available_bytes: 1,
+            ..Default::default()
+        })
+        .to_vec();
+        registry.heartbeat(handshake, control, now).unwrap();
+    }
+    let table = registry.plan().clone().unwrap();
+    assert_eq!(table.pipeline.len(), 16 * 3);
+    let ack = HeartbeatAck {
+        sequence: u64::MAX,
+        table: Some(table),
+    };
+    encode(Body::HeartbeatAck(ack)).unwrap();
 }
 
 async fn local_socket() -> (UdpSocket, SocketAddr) {
