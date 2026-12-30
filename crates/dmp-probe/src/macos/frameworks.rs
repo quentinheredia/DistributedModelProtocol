@@ -5,13 +5,17 @@ use dmp_core::proto::WifiGeneration;
 use objc2_core_wlan::{CWPHYMode, CWWiFiClient};
 use objc2_foundation::{NSProcessInfo, NSProcessInfoThermalState, NSString};
 
-use crate::network::WifiLink;
+pub(super) struct WifiLink {
+    pub(super) generation: WifiGeneration,
+    pub(super) rate_mbps: u32,
+    pub(super) bssid: String,
+}
 
 /// `kCWPHYMode11be`, which the bindings do not name yet.
 const MODE_11BE: CWPHYMode = CWPHYMode(7);
 
 /// Returns the link state if `interface` is a Wi-Fi interface.
-pub(crate) fn wifi_link(interface: &str) -> Option<WifiLink> {
+pub(super) fn wifi_link(interface: &str) -> Option<WifiLink> {
     let name = NSString::from_str(interface);
     // SAFETY: these are plain property reads with no preconditions. Every object is
     // retained by the bindings and stays on this thread.

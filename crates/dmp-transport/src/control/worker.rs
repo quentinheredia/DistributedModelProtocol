@@ -11,6 +11,7 @@ use tokio::{
 use super::{
     ControlTimings,
     codec::{MAX_DATAGRAM, decode, encode},
+    receive,
 };
 use crate::TransportError;
 
@@ -100,7 +101,7 @@ impl WorkerLink {
     async fn receive_ack(&self) -> Result<HeartbeatAck, TransportError> {
         let mut buffer = [0; MAX_DATAGRAM];
         loop {
-            let (length, sender) = self.socket.recv_from(&mut buffer).await?;
+            let (length, sender) = receive(&self.socket, &mut buffer).await?;
             if sender != self.host {
                 continue;
             }

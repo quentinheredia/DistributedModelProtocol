@@ -17,3 +17,15 @@ tokio = { version = "1.55.1", features = ["process", "time", "rt", "macros"] }
 objc2-core-wlan = "0.3.2"
 objc2-foundation = "0.3.2"
 
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_NetworkManagement_WiFi",
+    "Win32_Networking_WinSock",
+    "Win32_System_Power",
+] }

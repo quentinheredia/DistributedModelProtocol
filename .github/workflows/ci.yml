@@ -33,3 +33,7 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Test
         run: cargo test --workspace --locked
+      # Linux cannot be probed yet, so a worker cannot run there.
+      - name: Start and stop
+        if: runner.os != 'Linux'
+        run: python3 .github/smoke/run.py target/debug

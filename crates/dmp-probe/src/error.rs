@@ -20,6 +20,9 @@ pub enum ProbeError {
     },
     #[error("{program} did not finish in time")]
     CommandTimeout { program: &'static str },
+    #[cfg(windows)]
+    #[error("a Windows call failed: {0}")]
+    Windows(#[from] windows::core::Error),
     #[error("no network route to the host")]
     NoRoute,
     #[error("host {0} did not answer ping")]

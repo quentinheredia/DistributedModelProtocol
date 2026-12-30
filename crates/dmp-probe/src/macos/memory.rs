@@ -1,7 +1,8 @@
 use dmp_core::proto::{MemoryCategory, MemoryTier};
 use sysinfo::{CpuRefreshKind, System};
 
-use crate::{ProbeError, command, ensure_supported};
+use super::command;
+use crate::{ComputeDevice, ProbeError};
 
 const BYTES_PER_MIB: u64 = 1024 * 1024;
 const BYTES_PER_GIB: u64 = 1024 * BYTES_PER_MIB;
@@ -16,16 +17,14 @@ struct MemoryReading {
     swap_free: u64,
 }
 
-/// Probes local memory and classifies it into Categories 1-3.
-///
 /// Apple Silicon shares one pool between CPU and GPU. It is split at the GPU's limit
 /// into Category 1 and Category 2, so the same bytes are never counted twice.
-pub async fn collect_memory_tiers() -> Result<Vec<MemoryTier>, ProbeError> {
-    ensure_supported()?;
+/// Since the memory is shared, it does not matter which device does the computing.
+pub(crate) async fn memory_tiers(_device: &ComputeDevice) -> Result<Vec<MemoryTier>, ProbeError> {
     let mut system = System::new()?;
     system.refresh_memory();
     system.refresh_cpu_list(CpuRefreshKind::nothing());
-    let chip = crate::device::cpu_model(&system);
+    let chip = crate::cpu_model(&system);
     let gpu_limit_mib = if is_apple_silicon(&chip) {
         let limit = command::run("/usr/sbin/sysctl", &["-n", "iogpu.wired_limit_mb"]).await?;
         limit.trim().parse().unwrap_or(0)

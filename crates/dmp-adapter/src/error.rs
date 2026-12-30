@@ -15,6 +15,15 @@ pub enum AdapterError {
     },
     #[error("{} did not start listening in time", program.display())]
     NotReady { program: PathBuf },
+    #[error(
+        "{} offers {}, but DMP can only use one device; choose it with --rpc-device",
+        program.display(),
+        devices.join(", ")
+    )]
+    SeveralDevices {
+        program: PathBuf,
+        devices: Vec<String>,
+    },
     #[error("runtime process failed: {0}")]
     Process(#[from] io::Error),
 }

@@ -9,7 +9,9 @@ mod host;
 mod registry;
 mod worker;
 
-use std::time::Duration;
+use std::{io, net::SocketAddr, time::Duration};
+
+use tokio::net::UdpSocket;
 
 pub use host::{HostEvent, run_host};
 pub use registry::{Registry, Rejection};
@@ -27,6 +29,19 @@ impl Default for ControlTimings {
         Self {
             heartbeat_interval: Duration::from_secs(5),
             peer_timeout: Duration::from_secs(16),
+        }
+    }
+}
+
+/// Receives a datagram, however the previous ones fared.
+///
+/// Windows reports an earlier datagram that found no listener as an error here. Whether
+/// the other side is gone is for the timeouts to decide, as on other systems.
+async fn receive(socket: &UdpSocket, buffer: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
+    loop {
+        match socket.recv_from(buffer).await {
+            Err(error) if error.kind() == io::ErrorKind::ConnectionReset => {}
+            result => return result,
         }
     }
 }
